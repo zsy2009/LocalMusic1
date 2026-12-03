@@ -2,8 +2,13 @@ import requests
 from database import get_db_connection
 
 # ── NetEase Cloud Music API ────────────────────────────────────────
-NETEASE_SEARCH_API = "http://music.163.com/api/search/get/web"
-NETEASE_LYRIC_API = "http://music.163.com/api/song/lyric"
+# ``/api/search/get/web`` may now return an encrypted string in ``result``.
+# Keep only plain-JSON endpoints here so callers can parse ``result.songs``.
+NETEASE_SEARCH_APIS = (
+    "https://music.163.com/api/search/get",
+    "https://music.163.com/api/cloudsearch/pc",
+)
+NETEASE_LYRIC_API = "https://music.163.com/api/song/lyric"
 
 HEADERS = {
     "User-Agent": (
@@ -11,8 +16,48 @@ HEADERS = {
         "AppleWebKit/537.36 (KHTML, like Gecko) "
         "Chrome/120.0.0.0 Safari/537.36"
     ),
-    "Referer": "http://music.163.com/",
+    "Referer": "https://music.163.com/",
 }
+
+
+def _extract_netease_song_id(data: object) -> int | None:
+    """Extract the first valid NetEase song ID from a plain search payload."""
+    if not isinstance(data, dict):
+        return None
+
+    result = data.get("result")
+    if not isinstance(result, dict):
+        # Some legacy endpoints return an encrypted string here; do not call
+        # ``.get`` on it or the lyrics route logs ``'str' object has no attribute 'get'``.
+        return None
+
+    songs = result.get("songs")
+    if not isinstance(songs, list):
+        return None
+
+    for song in songs:
+        if not isinstance(song, dict):
+            continue
+        song_id = song.get("id")
+        try:
+            return int(song_id)
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def _extract_lyrics_text(data: object) -> str | None:
+    """Extract usable LRC text from a NetEase lyric payload."""
+    if not isinstance(data, dict):
+        return None
+
+    for key in ("lrc", "tlyric"):
+        block = data.get(key)
+        if isinstance(block, dict):
+            lyric = block.get("lyric")
+            if isinstance(lyric, str) and lyric.strip():
+                return lyric
+    return None
 
 
 def _cache_and_return(cursor, conn, song_id: int, lyrics_text: str | None) -> str | None:
@@ -33,7 +78,7 @@ def get_or_fetch_lyrics(song_id: int) -> str | None:
     -----
     1. Check the ``SongLyrics`` cache table.
     2. If missing, look up Title / first Artist from ``Songs`` + ``Artists``.
-    3. Search NetEase for the track ID via ``/api/search/get/web``.
+    3. Search NetEase for the track ID via plain-JSON search endpoints.
     4. Fetch LRC lyrics via ``/api/song/lyric`` using the ID.
     5. Persist the result and return it.  Return ``None`` if nothing found.
     """
@@ -71,35 +116,36 @@ def get_or_fetch_lyrics(song_id: int) -> str | None:
     title = meta.Title or ""
     artist = meta.FirstArtist or ""
 
-    # ── Step 3: search NetEase for the song ID ──────────────────────
+    # Step 3: search NetEase for the song ID
     netease_song_id: int | None = None
 
-    try:
-        query = f"{title} {artist}".strip()
-        print(f"🔍 [网易云搜索] s={query}")
-        resp = requests.get(
-            NETEASE_SEARCH_API,
-            params={"s": query, "type": 1, "limit": 1, "offset": 0},
-            headers=HEADERS,
-            timeout=5,
-        )
-        resp.raise_for_status()
-        data = resp.json()
+    query = f"{title} {artist}".strip()
+    print(f"[NetEase search] s={query}")
+    for search_api in NETEASE_SEARCH_APIS:
+        try:
+            resp = requests.get(
+                search_api,
+                params={"s": query, "type": 1, "limit": 3, "offset": 0},
+                headers=HEADERS,
+                timeout=5,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            netease_song_id = _extract_netease_song_id(data)
+            if netease_song_id is not None:
+                print(f"[NetEase search] found song id: {netease_song_id}")
+                break
 
-        songs = data.get("result", {}).get("songs")
-        if songs and isinstance(songs, list) and len(songs) > 0:
-            netease_song_id = songs[0].get("id")
-            if netease_song_id:
-                print(f"✅ 找到网易云歌曲 ID: {netease_song_id}")
-            else:
-                print("⚠️ 搜索结果无有效 id")
-        else:
-            print("⚠️ 网易云未搜索到匹配歌曲")
+            result_type = type(data.get("result")).__name__ if isinstance(data, dict) else type(data).__name__
+            print(f"[NetEase search] unusable payload ({search_api}, result={result_type})")
 
-    except requests.exceptions.Timeout:
-        print("⚠️ 网易云搜索超时")
-    except Exception as exc:
-        print(f"⚠️ 网易云搜索异常: {exc}")
+        except requests.exceptions.Timeout:
+            print(f"[NetEase search] timeout: {search_api}")
+        except Exception as exc:
+            print(f"[NetEase search] error ({search_api}): {exc}")
+
+    if netease_song_id is None:
+        print("[NetEase search] no matched song")
 
     if netease_song_id is None:
         cursor.close()
@@ -110,7 +156,7 @@ def get_or_fetch_lyrics(song_id: int) -> str | None:
     lyrics_text: str | None = None
 
     try:
-        print(f"🔍 [网易云歌词] id={netease_song_id}")
+        print(f"[NetEase lyric] id={netease_song_id}")
         resp = requests.get(
             NETEASE_LYRIC_API,
             params={"id": netease_song_id, "lv": 1, "kv": 1, "tv": -1},
@@ -120,17 +166,16 @@ def get_or_fetch_lyrics(song_id: int) -> str | None:
         resp.raise_for_status()
         data = resp.json()
 
-        lrc = data.get("lrc") or data.get("tlyric")
-        if lrc and lrc.get("lyric"):
-            lyrics_text = lrc["lyric"]
-            print(f"✅ 成功获取 LRC 歌词 ({len(lyrics_text)} 字符)")
+        lyrics_text = _extract_lyrics_text(data)
+        if lyrics_text:
+            print(f"[NetEase lyric] fetched LRC ({len(lyrics_text)} chars)")
         else:
-            print("⚠️ 网易云返回数据中无歌词")
+            print("[NetEase lyric] no lyric text in payload")
 
     except requests.exceptions.Timeout:
-        print("⚠️ 网易云歌词接口超时")
+        print("[NetEase lyric] timeout")
     except Exception as exc:
-        print(f"⚠️ 网易云歌词接口异常: {exc}")
+        print(f"[NetEase lyric] error: {exc}")
 
     # ── Step 5: cache & return ──────────────────────────────────────
     result = _cache_and_return(cursor, conn, song_id, lyrics_text)

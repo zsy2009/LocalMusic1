@@ -30,6 +30,12 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 # ── Load .env file at startup ───────────────────────────────────────
+if sys.version_info[:2] != (3, 12):
+    raise RuntimeError(
+        "MusicCloud's current .venv was built for Python 3.12. "
+        "Use start_backend_public.bat or C:\\ProgramData\\MusicCloudPython\\python.exe."
+    )
+
 load_dotenv(ENV_FILE)
 from auth import verify_password, create_access_token, get_password_hash
 from fastapi import FastAPI, HTTPException, Request, Depends, File, Form, UploadFile
@@ -40,6 +46,7 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel
 
 from database import get_db_connection
+from android_activation import android_router
 from lyrics import get_or_fetch_lyrics
 from scanner import scan_and_sync
 from auth import (
@@ -73,13 +80,16 @@ from geonames_regions import (
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     # Startup: schedule weekly auto-scan at Sunday 3:00 AM
-    scheduler = BackgroundScheduler()
-    scheduler.add_job(scan_and_sync, "cron", day_of_week="sun", hour=3, minute=0)
-    scheduler.start()
-    print("Background scheduler started — music library scan runs every Sunday 3:00 AM")
+    scheduler = None
+    if os.getenv("MUSICCLOUD_DISABLE_SCHEDULER", "0").strip().lower() not in {"1", "true", "yes", "on"}:
+        scheduler = BackgroundScheduler()
+        scheduler.add_job(scan_and_sync, "cron", day_of_week="sun", hour=3, minute=0)
+        scheduler.start()
+        print("Background scheduler started — music library scan runs every Sunday 3:00 AM")
     yield
     # Shutdown
-    scheduler.shutdown()
+    if scheduler is not None:
+        scheduler.shutdown()
 
 app = FastAPI(title="MusicCloud API", version="1.0.0", lifespan=lifespan)
 
@@ -733,7 +743,7 @@ def infer_ban_scope_for_request(method: str, path: str) -> str:
 @app.middleware("http")
 async def abuse_ip_ban_middleware(request: Request, call_next):
     path = request.url.path
-    if not path.startswith("/api/"):
+    if not path.startswith("/api/") or path in {"/api/android/ready", "/api/android-relay/authorize"}:
         return await call_next(request)
 
     client_ip = request.client.host if request.client else ""
@@ -4122,8 +4132,10 @@ def stream_song(song_id: int, request: Request, token: str | None = None):
 # ────────────────────────────────────────────────────────────────────
 
 # ── Mount frontend static site (must be last to avoid shadowing /api) ─
+app.include_router(android_router(get_current_user, require_admin))
 app.mount("/", StaticFiles(directory=FRONTEND_DIR, html=True), name="frontend")
 
 if __name__ == "__main__":
-    import uvicorn
-    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
+    from run_public import main as run_public_main
+
+    run_public_main()

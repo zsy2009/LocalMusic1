@@ -2,16 +2,16 @@
 <html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>MusicCloud</title>
     <link rel="manifest" href="manifest.json">
     <meta name="theme-color" content="#1ed760">
-    <link rel="stylesheet" href="style.css?v=20260712-i18n-lyrics-notice1">
+    <link rel="stylesheet" href="style.css?v=android-panel-1">
 </head>
 <body>
 
     <div id="login-panel">
-        <div class="login-card">
+        <form id="login-form" class="login-card">
             <h1>🎵 MusicCloud</h1>
             <label class="lang-select-wrap login-lang-select-wrap" title="Language">
                 <span>&#127760;</span>
@@ -27,7 +27,7 @@
             <input type="password" id="password" placeholder="密码" autocomplete="current-password">
             <button id="login-btn" class="btn-primary">登 录</button>
             <p id="login-error" class="error-msg"></p>
-        </div>
+        </form>
     </div>
 
     <div id="player-panel" style="display: none;">
@@ -60,6 +60,7 @@
             <button id="ticket-panel-btn" class="bar-btn" title="&#24037;&#21333; / &#32852;&#31995;&#24320;&#21457;&#32773;">&#127915;</button>
             <button id="announcement-panel-btn" class="bar-btn" title="&#20844;&#21578;">&#128226;</button>
             <button id="admin-panel-btn" class="bar-btn" title="后台管理" style="display:none;">🛡️</button>
+            <button id="android-panel-btn" class="bar-btn android-panel-link" type="button" hidden>安卓开通</button>
             <label id="lang-select-wrap" class="lang-select-wrap" title="Language">
                 <span id="lang-select-label">&#127760;</span>
                 <select id="lang-select" aria-label="Language">
@@ -93,7 +94,7 @@
                     </div>
                 </div>
                 <div class="mobile-quality-wrapper hide-on-pc">
-                    <span>🎧 音质偏好：</span>
+                    <span id="mobile-quality-label">🎧 音质偏好：</span>
                     <select id="sel-quality-mobile" class="quality-selector">
                         <option value="original">原声流</option>
                     </select>
@@ -157,10 +158,10 @@
             <audio id="audio-player" controls crossorigin="anonymous"></audio>
         </div>
 
-        <div id="mobile-tab-bar" class="mobile-only">
-            <div class="tab-item active" data-target="view-library">🎵 曲库</div>
-            <div class="tab-item" data-target="view-player">🎤 播放</div>
-            <div class="tab-item" data-target="view-user">👤 我的</div>
+        <div id="mobile-tab-bar" class="mobile-only" role="tablist" aria-label="移动端导航">
+            <button type="button" class="tab-item active" data-target="view-library" role="tab" aria-controls="view-library" aria-selected="true">🎵 曲库</button>
+            <button type="button" class="tab-item" data-target="view-player" role="tab" aria-controls="view-player" aria-selected="false">🎤 播放</button>
+            <button type="button" class="tab-item" data-target="view-user" role="tab" aria-controls="view-user" aria-selected="false">👤 我的</button>
         </div>
 
     </div>
@@ -198,6 +199,7 @@
     <div id="admin-modal" class="modal">
         <div class="modal-card admin-card">
             <h2>&#128737;&#65039; 锦衣卫管理</h2>
+            <button id="admin-android-btn" class="btn-primary" type="button">安卓开通</button>
 
             <section class="admin-section">
                 <h3 id="admin-create-title">创建用户</h3>
@@ -234,6 +236,38 @@
 
             <p id="admin-msg" class="msg-text"></p>
             <button id="admin-close-btn" class="btn-secondary">关闭</button>
+        </div>
+    </div>
+
+    <div id="android-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="android-title">
+        <div class="modal-card admin-card android-card">
+            <div class="admin-section-header">
+                <h2 id="android-title">安卓开通</h2>
+                <button id="android-close" class="btn-secondary btn-sm" type="button">关闭</button>
+            </div>
+
+            <form id="android-generate" class="android-generate">
+                <input id="android-phone-name" type="text" name="name" placeholder="手机名称" aria-label="手机名称" maxlength="60" required>
+                <button class="btn-primary btn-sm" type="submit" disabled>生成开通码</button>
+            </form>
+            <p id="android-admin-status" class="admin-note" role="status"></p>
+            <div id="android-delivery" class="admin-section" hidden>
+                <strong id="android-delivery-name"></strong>
+                <input id="android-code" type="text" aria-label="开通码" autocomplete="off" spellcheck="false" readonly>
+                <div class="android-actions">
+                    <button id="android-copy" class="btn-secondary btn-sm" type="button">复制开通码</button>
+                    <button id="android-download" class="btn-primary btn-sm" type="button">下载 APK</button>
+                </div>
+                <p class="admin-note">把 APK 发给家人，开通码请通过私聊另发。</p>
+            </div>
+
+            <section class="admin-section">
+                <div class="admin-section-header">
+                    <h3>已有授权</h3>
+                    <button id="android-refresh" class="btn-secondary btn-sm" type="button">刷新</button>
+                </div>
+                <div id="android-authorizations" class="admin-user-list"></div>
+            </section>
         </div>
     </div>
 
@@ -437,6 +471,7 @@
         </div>
     </div>
 
-    <script src="app.js?v=20260712-i18n-lyrics-notice1"></script>
+    <script src="app.js?v=android-panel-1"></script>
+    <script src="android-admin.js?v=android-panel-1"></script>
 </body>
 </html>

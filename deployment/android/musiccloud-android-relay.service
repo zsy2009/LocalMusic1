@@ -1,0 +1,22 @@
+[Unit]
+Description=MusicCloud Android SSH relay
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=musiccloud-relay
+Group=musiccloud-relay
+WorkingDirectory=/opt/musiccloud-android
+ExecStart=/opt/musiccloud-android/venv/bin/python /opt/musiccloud-android/relay.py /etc/musiccloud-android/relay.json
+Restart=on-failure
+RestartSec=4
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

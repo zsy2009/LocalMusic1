@@ -1,0 +1,92 @@
+plugins {
+    id 'com.android.application' version '8.11.1'
+}
+
+def tlsHost = providers.gradleProperty('musiccloudHttpsHost').orElse('musiccloud.home.arpa')
+def caFile = providers.gradleProperty('musiccloudCaFile').orElse('')
+def trustResources = layout.buildDirectory.dir('generated/musiccloudRes')
+def playerLogo = rootProject.file('../frontend/logo.png')
+
+android {
+    namespace 'org.musiccloud.android'
+    compileSdk 35
+    buildToolsVersion '35.0.0'
+
+    defaultConfig {
+        applicationId 'org.musiccloud.android'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '1.0.0'
+        buildConfigField 'String', 'TLS_HOST', '"' + tlsHost.get() + '"'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    buildFeatures {
+        buildConfig true
+    }
+    packaging.resources.excludes += 'META-INF/versions/9/OSGI-INF/MANIFEST.MF'
+    sourceSets.main.res.srcDir(trustResources)
+}
+
+tasks.register('generateMusicCloudResources') {
+    inputs.property('host', tlsHost)
+    inputs.property('ca', caFile)
+    if (caFile.get()) inputs.file(file(caFile.get()))
+    inputs.file(playerLogo)
+    outputs.dir(trustResources)
+
+    doLast {
+        def host = tlsHost.get()
+        if (!(host ==~ /[a-z0-9-]+(\.[a-z0-9-]+)+/)) {
+            throw new GradleException('musiccloudHttpsHost must be a lowercase DNS name')
+        }
+        def generated = trustResources.get().asFile
+        delete generated
+        def xmlDir = new File(generated, 'xml')
+        xmlDir.mkdirs()
+        def drawable = new File(generated, 'drawable-nodpi')
+        drawable.mkdirs()
+        def source = javax.imageio.ImageIO.read(playerLogo)
+        if (source == null) throw new GradleException('Cannot read the MusicCloud logo')
+        def icon = new java.awt.image.BufferedImage(192, 192, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+        def drawing = icon.createGraphics()
+        drawing.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION,
+                java.awt.RenderingHints.VALUE_INTERPOLATION_BICUBIC)
+        def scale = Math.min(192d / source.width, 192d / source.height)
+        int width = Math.round(source.width * scale)
+        int height = Math.round(source.height * scale)
+        drawing.drawImage(source, (192 - width).intdiv(2), (192 - height).intdiv(2), width, height, null)
+        drawing.dispose()
+        javax.imageio.ImageIO.write(icon, 'png', new File(drawable, 'musiccloud_logo.png'))
+        def domainConfig = ''
+        if (caFile.get()) {
+            copy {
+                from file(caFile.get())
+                into new File(generated, 'raw')
+                rename { 'musiccloud_ca.pem' }
+            }
+            domainConfig = """
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="false">$host</domain>
+        <trust-anchors><certificates src="@raw/musiccloud_ca"/></trust-anchors>
+    </domain-config>"""
+        }
+        new File(xmlDir, 'network_security.xml').text = """<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors><certificates src="system"/></trust-anchors>
+    </base-config>$domainConfig
+</network-security-config>
+"""
+    }
+}
+tasks.named('preBuild').configure { dependsOn 'generateMusicCloudResources' }
+
+dependencies {
+    implementation 'androidx.webkit:webkit:1.13.0'
+    implementation 'com.github.mwiede:jsch:2.28.9'
+}

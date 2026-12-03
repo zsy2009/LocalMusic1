@@ -299,6 +299,22 @@ body {
     .hide-on-mobile { display: none !important; }
     .hide-on-pc { display: flex !important; }
 
+    #login-panel {
+        min-height: 100dvh !important;
+        height: auto !important;
+        padding: calc(16px + env(safe-area-inset-top, 0px)) 16px calc(16px + env(safe-area-inset-bottom, 0px)) !important;
+        overflow-y: auto !important;
+    }
+    .login-card {
+        width: min(380px, 100%) !important;
+        padding: 36px 24px !important;
+    }
+    .login-card input,
+    .login-card button,
+    .login-card select {
+        min-height: 44px;
+    }
+
     /* 1. 涓棿鍐呭鍖猴細浣滀负鐩稿瀹氫綅鍩哄噯锛屽叾鑷韩灏哄宸茶澶栧眰 Flex 瀹岀編鍗″湪椤堕儴鍜屽簳閮ㄤ箣闂?*/
     #main-content {
         position: relative !important; /* 鏍稿績锛氭垚涓鸿彍鍗曠粷瀵瑰畾浣嶇殑鍙傜収鐗?*/
@@ -423,8 +439,9 @@ body {
         border-top: 1px solid #222;
         z-index: 10000;
     }
-    .tab-item { flex: 1; display: flex; justify-content: center; align-items: center; color: #666; font-size: 14px; cursor: pointer; }
-    .tab-item.active { color: #1ed760; font-weight: bold; }
+    .tab-item { flex: 1; display: flex; justify-content: center; align-items: center; color: #888; font-size: 14px; cursor: pointer; min-height: 50px; border: 0; background: transparent; font: inherit; }
+    .tab-item.active, .tab-item[aria-selected="true"] { color: #1ed760; font-weight: bold; }
+    .tab-item:focus-visible { outline: 2px solid #1ed760; outline-offset: -4px; }
 
     /* 3. 搴曢儴鎾斁鏉★細鍥炲綊鏂囨。娴侊紝鑷劧鍗犳嵁鎵€闇€楂樺害锛岀姝㈠帇缂?*/
     #player-bar {
@@ -530,7 +547,7 @@ body {
      * 鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺?*/
 
     /* 1. 纭繚鏈€澶栧眰瀹瑰櫒鎴愪负鍏ㄥ睆 Flex 瀹瑰櫒 */
-    #player-panel {
+    #player-panel:not([style*="display: none"]) {
         display: flex !important;
         flex-direction: column !important;
         height: 100dvh !important;
@@ -571,7 +588,7 @@ body {
 
     /* 6. 绉婚櫎涔嬪墠閿欒鐨勭‖缂栫爜杈硅窛锛岄槻姝㈠唴瀹硅閬尅 */
     #center-panel {
-        padding-bottom: 0 !important;
+        padding-bottom: calc(160px + var(--bottom-offset, 0px)) !important;
     }
 
     /* 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
@@ -1022,6 +1039,16 @@ body {
 .admin-section-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .admin-note { margin: 0; color: #aaa; font-size: 12px; line-height: 1.55; }
 .admin-user-list { display: flex; flex-direction: column; gap: 8px; max-height: 220px; overflow: auto; padding-right: 2px; }
+.android-generate, .android-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.android-generate input { flex: 1 1 12rem; min-width: 0; }
+.android-panel-link { width: auto; padding-inline: 12px; border-radius: 8px; color: #6de59b; font-size: 13px; white-space: nowrap; flex-shrink: 0; }
+.android-panel-link[hidden] { display: none; }
+.android-card { width: 540px; }
+.android-card h2 { margin: 0; }
+#android-admin-status:empty { display: none; }
+#android-delivery[hidden] { display: none; }
+.android-authorization { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.08); }
+.android-authorization:last-child { border-bottom: 0; }
 .admin-user-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 10px 12px; border-radius: 10px; background: rgba(0,0,0,0.28); border: 1px solid rgba(255,255,255,0.07); }
 .admin-user-title { color: #fff; font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .admin-user-meta { color: #aaa; font-size: 12px; margin-top: 4px; }

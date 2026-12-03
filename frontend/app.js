@@ -5,9 +5,14 @@
 
 const API_BASE = "";  // same-origin — no cross-origin prefix needed
 
+const startupUrl = new URL(window.location.href);
+if (navigator.userAgent.includes(" MusicCloudAndroid/") && startupUrl.searchParams.get("android-activation") === "1") {
+    localStorage.removeItem("musiccloud_token");
+    startupUrl.searchParams.delete("android-activation");
+    history.replaceState(null, "", startupUrl);
+}
+
 // ── Service Worker — purge old caches then re‑register ──────────
-const UI_BUILD_VERSION = "20260712-i18n-lyrics-notice1";
-const UI_BUILD_RELOAD_KEY = "musiccloud_ui_build_reloaded";
 if ('caches' in window) {
     caches.keys().then((names) => Promise.all(names.map((name) => caches.delete(name)))).catch(() => {});
 }
@@ -16,17 +21,6 @@ if ('serviceWorker' in navigator) {
         registrations.forEach((registration) => registration.unregister());
     }).catch(() => {});
 }
-try {
-    if (sessionStorage.getItem(UI_BUILD_RELOAD_KEY) !== UI_BUILD_VERSION) {
-        sessionStorage.setItem(UI_BUILD_RELOAD_KEY, UI_BUILD_VERSION);
-        if (!location.search.includes('uiBuild=' + UI_BUILD_VERSION)) {
-            const url = new URL(location.href);
-            url.searchParams.set('uiBuild', UI_BUILD_VERSION);
-            location.replace(url.toString());
-        }
-    }
-} catch (e) {}
-
 const loginPanel  = document.getElementById("login-panel");
 const playerPanel = document.getElementById("player-panel");
 const loginError  = document.getElementById("login-error");
@@ -1580,6 +1574,54 @@ for (const lang of I18N_LANGS) {
     Object.assign(I18N[lang], I18N_EXTRA_PATCH3[lang] || I18N_EXTRA_PATCH3.en || {});
 }
 
+
+
+const I18N_EXTRA_MOBILE_PATCH = {
+    "zh-CN": {
+        "mobileNavigation": "移动端导航",
+        "mobileTabLibrary": "🎵 曲库",
+        "mobileTabPlayer": "🎤 播放",
+        "mobileTabMine": "👤 我的",
+        "mobilePlayer": "播放器",
+        "qualityPreference": "🎧 音质偏好："
+    },
+    "zh-TW": {
+        "mobileNavigation": "行動端導覽",
+        "mobileTabLibrary": "🎵 曲庫",
+        "mobileTabPlayer": "🎤 播放",
+        "mobileTabMine": "👤 我的",
+        "mobilePlayer": "播放器",
+        "qualityPreference": "🎧 音質偏好："
+    },
+    "en": {
+        "mobileNavigation": "Mobile navigation",
+        "mobileTabLibrary": "🎵 Library",
+        "mobileTabPlayer": "🎤 Player",
+        "mobileTabMine": "👤 Me",
+        "mobilePlayer": "Player",
+        "qualityPreference": "🎧 Quality:"
+    },
+    "ja": {
+        "mobileNavigation": "モバイルナビゲーション",
+        "mobileTabLibrary": "🎵 ライブラリ",
+        "mobileTabPlayer": "🎤 再生",
+        "mobileTabMine": "👤 マイページ",
+        "mobilePlayer": "プレーヤー",
+        "qualityPreference": "🎧 音質:"
+    },
+    "ko": {
+        "mobileNavigation": "모바일 내비게이션",
+        "mobileTabLibrary": "🎵 라이브러리",
+        "mobileTabPlayer": "🎤 재생",
+        "mobileTabMine": "👤 내 정보",
+        "mobilePlayer": "플레이어",
+        "qualityPreference": "🎧 음질:"
+    }
+};
+for (const lang of I18N_LANGS) {
+    Object.assign(I18N[lang], I18N_EXTRA_MOBILE_PATCH[lang] || I18N_EXTRA_MOBILE_PATCH.en || {});
+}
+
 let currentLang = localStorage.getItem(I18N_LANG_KEY) || "zh-CN";
 if (!I18N_LANGS.includes(currentLang)) currentLang = "zh-CN";
 
@@ -1701,6 +1743,12 @@ function applyI18n() {
     setText('#mobile-nav-favorites', 'favorites');
     setText('#mobile-view-stats-btn', 'stats');
     setText('#mobile-profile-btn', 'profileCenter');
+    setText('#mobile-quality-label', 'qualityPreference');
+    setAttr('#sel-quality-mobile', 'title', 'qualityTitle');
+    setAttr('#mobile-tab-bar', 'aria-label', 'mobileNavigation');
+    setText('.tab-item[data-target="view-library"]', 'mobileTabLibrary');
+    setText('.tab-item[data-target="view-player"]', 'mobileTabPlayer');
+    setText('.tab-item[data-target="view-user"]', 'mobileTabMine');
     setText('.meta-label', 'album');
     if (!currentSongId) {
         setText('#song-title', 'noSong');
@@ -2984,6 +3032,7 @@ async function loadUserProfile() {
         profileNick.value = user.Nickname || "";
         userAvatar.src = avatarUrl;
         userProfile = user;  // make available globally for weather / location logic
+        document.dispatchEvent(new Event("musiccloud:profile-loaded"));
         applyVisualizerPreference(user.VisualizerEnabled);
         syncAnnouncementAdminUi();
 
@@ -3644,8 +3693,8 @@ async function initPlayer() {
     });
 }
 
-/* ── Login ─────────────────────────────────────────────────────── */
-document.getElementById("login-btn").addEventListener("click", async () => {
+/* Login */
+async function performLogin() {
     const username = document.getElementById("username").value.trim();
     const password = document.getElementById("password").value.trim();
     loginError.textContent = "";
@@ -3669,7 +3718,18 @@ document.getElementById("login-btn").addEventListener("click", async () => {
         setToken(data.access_token);
         await initPlayer();
     } catch (e) { loginError.textContent = t("networkError"); }
-});
+}
+
+const loginForm = document.getElementById("login-form");
+const loginBtn = document.getElementById("login-btn");
+if (loginForm) {
+    loginForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        await performLogin();
+    });
+} else if (loginBtn) {
+    loginBtn.addEventListener("click", performLogin);
+}
 
 /* ── Load library ──────────────────────────────────────────────── */
 async function loadLibrary() {
@@ -5604,20 +5664,37 @@ setupQualitySelector("sel-quality-mobile");
 
     const mobileMenuBtn = document.getElementById('mobile-menu-btn');
 
-    tabs.forEach(tab => {
-        tab.addEventListener('click', () => {
-            tabs.forEach(t => t.classList.remove('active'));
-            views.forEach(v => v.classList.remove('active'));
+    function activateMobileTab(tab) {
+        if (!tab) return;
+        tabs.forEach(t => {
+            t.classList.remove('active');
+            t.setAttribute('aria-selected', 'false');
+        });
+        views.forEach(v => v.classList.remove('active'));
 
-            tab.classList.add('active');
-            const targetId = tab.getAttribute('data-target');
-            const target = document.getElementById(targetId);
-            if (target) target.classList.add('active');
+        tab.classList.add('active');
+        tab.setAttribute('aria-selected', 'true');
+        const targetId = tab.getAttribute('data-target');
+        const target = document.getElementById(targetId);
+        if (target) target.classList.add('active');
 
-            // 菜单按钮仅在曲库视图显示
-            if (mobileMenuBtn) {
-                mobileMenuBtn.style.display = (targetId === 'view-library') ? 'flex' : 'none';
-            }
+        // Menu button is only visible in the library view.
+        if (mobileMenuBtn) {
+            mobileMenuBtn.style.display = (targetId === 'view-library') ? 'flex' : 'none';
+        }
+    }
+
+    tabs.forEach((tab, index) => {
+        tab.addEventListener('click', () => activateMobileTab(tab));
+        tab.addEventListener('keydown', (event) => {
+            if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+            event.preventDefault();
+            const nextIndex = event.key === 'ArrowRight'
+                ? (index + 1) % tabs.length
+                : (index - 1 + tabs.length) % tabs.length;
+            const nextTab = tabs[nextIndex];
+            activateMobileTab(nextTab);
+            nextTab.focus();
         });
     });
 
