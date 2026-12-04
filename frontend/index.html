@@ -6,7 +6,16 @@
     <title>MusicCloud</title>
     <link rel="manifest" href="manifest.json">
     <meta name="theme-color" content="#1ed760">
-    <link rel="stylesheet" href="style.css?v=android-panel-1">
+    <link id="web-ui-css" rel="stylesheet" href="style.css?v=android-panel-1">
+    <script>
+        if (/\bMusicCloudAndroid\/(?:[2-9]|\d{2,})\b/.test(navigator.userAgent)) {
+            document.documentElement.classList.add('android-app');
+            const styles = document.createElement('link');
+            styles.rel = 'stylesheet';
+            styles.href = '/android-ui.css?v=6';
+            document.head.append(styles);
+        }
+    </script>
 </head>
 <body>
 
@@ -47,7 +56,7 @@
                         <span id="change-loc-btn" style="cursor: pointer; opacity: 0.8; font-size: 11px; background: rgba(255,255,255,0.15); padding: 2px 6px; border-radius: 4px; transition: background 0.2s;" title="自定义天气地区">切换</span>
                     </div>
                     <div id="ip-info-box" style="font-size: 11px; color: #aaa; text-align: center; margin-top: 8px;">
-                        <span id="ip-text">IP: 探测中...</span> | <span id="ip-estimated-label">估算</span>: <span id="ip-loc-text">探测中...</span>
+                        <span id="ip-text">IP: 探测中...</span> | <span id="ip-estimated-label">归属地估算</span>: <span id="ip-loc-text">探测中...</span>
                     </div>
                 </div>
                 <button id="view-stats-btn" class="btn-primary" style="width: 100%; margin-top: 15px;">📊 听歌统计</button>
@@ -471,7 +480,154 @@
         </div>
     </div>
 
-    <script src="app.js?v=android-panel-1"></script>
-    <script src="android-admin.js?v=android-panel-1"></script>
+    <template id="android-layout">
+        <div id="android-shell" data-page="library">
+            <header class="mc-top-bar">
+                <div class="mc-wordmark"><span class="mc-brand mc-icon" data-icon="music_note" aria-hidden="true"></span>MusicCloud</div>
+                <button id="mc-account" class="mc-icon-button mc-account" type="button" data-label="account" data-icon="person"><img alt="" hidden></button>
+            </header>
+            <main id="mc-library">
+                <header id="mc-library-header" class="mc-page-header">
+                    <div class="mc-page-heading">
+                        <button id="mc-library-back" class="mc-icon-button" type="button" data-icon="arrow_back" data-label="back" hidden></button>
+                        <h1 id="mc-library-title" tabindex="-1"></h1>
+                        <span id="mc-library-count"></span>
+                    </div>
+                    <div id="mc-search" class="mc-search">
+                        <span class="mc-icon" data-icon="search" aria-hidden="true"></span>
+                        <button id="mc-clear-search" class="mc-icon-button" type="button" data-icon="close" data-label="clearFilter" hidden></button>
+                    </div>
+                    <div id="mc-library-filters" class="mc-segments" role="group" data-label="library">
+                        <button type="button" data-group="songs" data-icon="music_note" data-text="songs" data-label="songs" aria-pressed="true"></button>
+                        <button type="button" data-group="folders" data-icon="folder" data-text="folders" data-label="folders" aria-pressed="false"></button>
+                        <button type="button" data-group="playlists" data-icon="queue_music" data-text="playlists" data-label="playlists" aria-pressed="false"></button>
+                    </div>
+                </header>
+            </main>
+            <main id="mc-settings" hidden>
+                <h1 data-text="mine" tabindex="-1"></h1>
+                <button class="mc-account-card" type="button" data-action="profile-btn">
+                    <span class="mc-avatar mc-icon" data-icon="person" aria-hidden="true"><img alt="" hidden></span>
+                    <span><strong id="mc-nickname"></strong><small data-text="profileCenter"></small></span>
+                    <span class="mc-icon mc-chevron" data-icon="arrow_forward_ios" aria-hidden="true"></span>
+                </button>
+                <section class="mc-preference-group" aria-labelledby="mc-music-settings">
+                    <h2 id="mc-music-settings" data-text="playbackSettings"></h2>
+                    <label class="mc-pref-row mc-quality-row" id="mc-quality-setting">
+                        <span class="mc-icon" data-icon="graphic_eq" aria-hidden="true"></span>
+                        <span><span data-text="audioQualityPreference"></span><small id="mc-active-quality" aria-live="polite" hidden></small></span>
+                        <select id="mc-quality-preference"></select>
+                    </label>
+                    <button class="mc-pref-row" type="button" data-action="visualizer-toggle-btn" role="switch" aria-checked="true">
+                        <span class="mc-icon" data-icon="graphic_eq" aria-hidden="true"></span><span data-text="visualizer"></span><span class="mc-switch" aria-hidden="true"></span>
+                    </button>
+                    <button class="mc-pref-row" type="button" data-action="view-stats-btn">
+                        <span class="mc-icon" data-icon="library_music" aria-hidden="true"></span><span data-text="stats"></span><span class="mc-icon mc-chevron" data-icon="arrow_forward_ios" aria-hidden="true"></span>
+                    </button>
+                </section>
+                <section class="mc-preference-group" aria-labelledby="mc-app-settings">
+                    <h2 id="mc-app-settings" data-text="preferences"></h2>
+                    <button id="mc-motion-toggle" class="mc-pref-row" type="button" role="switch" aria-checked="false" aria-labelledby="mc-motion-label" aria-describedby="mc-motion-summary">
+                        <span class="mc-icon" data-icon="animation" aria-hidden="true"></span>
+                        <span><span id="mc-motion-label" data-text="motionEffects"></span><small id="mc-motion-summary" data-text="motionSummary"></small></span>
+                        <span class="mc-switch" aria-hidden="true"></span>
+                    </button>
+                    <label id="mc-language-setting" class="mc-pref-row">
+                        <span class="mc-icon" data-icon="language" aria-hidden="true"></span><span data-text="language"></span>
+                    </label>
+                    <button class="mc-pref-row" type="button" data-action="change-loc-btn">
+                        <span class="mc-icon" data-icon="location_on" aria-hidden="true"></span><span><span data-text="customWeather"></span><small id="mc-weather"></small></span><span class="mc-icon mc-chevron" data-icon="arrow_forward_ios" aria-hidden="true"></span>
+                    </button>
+                    <div id="mc-ip-info" class="mc-pref-note"></div>
+                    <button class="mc-pref-row" type="button" data-native-settings hidden>
+                        <span class="mc-icon" data-icon="settings" aria-hidden="true"></span><span data-text="connectionSettings"></span><span class="mc-icon mc-chevron" data-icon="arrow_forward_ios" aria-hidden="true"></span>
+                    </button>
+                </section>
+                <section class="mc-preference-group" aria-labelledby="mc-help">
+                    <h2 id="mc-help" data-text="support"></h2>
+                    <button class="mc-pref-row" type="button" data-action="announcement-panel-btn">
+                        <span class="mc-icon" data-icon="campaign" aria-hidden="true"></span><span data-text="announcementTitle"></span><span class="mc-icon mc-chevron" data-icon="arrow_forward_ios" aria-hidden="true"></span>
+                    </button>
+                    <button class="mc-pref-row" type="button" data-action="ticket-panel-btn">
+                        <span class="mc-icon" data-icon="support_agent" aria-hidden="true"></span><span data-text="ticketTitle"></span><span class="mc-icon mc-chevron" data-icon="arrow_forward_ios" aria-hidden="true"></span>
+                    </button>
+                </section>
+                <section id="mc-admin-settings" class="mc-preference-group" aria-labelledby="mc-management" hidden>
+                    <h2 id="mc-management" data-text="adminPanel"></h2>
+                    <button class="mc-pref-row" type="button" data-action="admin-panel-btn">
+                        <span class="mc-icon" data-icon="manage_accounts" aria-hidden="true"></span><span data-text="adminUsers"></span><span class="mc-icon mc-chevron" data-icon="arrow_forward_ios" aria-hidden="true"></span>
+                    </button>
+                    <button class="mc-pref-row" type="button" data-action="android-panel-btn">
+                        <span class="mc-icon" data-icon="storage" aria-hidden="true"></span><span data-text="androidActivation"></span><span class="mc-icon mc-chevron" data-icon="arrow_forward_ios" aria-hidden="true"></span>
+                    </button>
+                    <button class="mc-pref-row" type="button" data-action="nav-sync-library">
+                        <span class="mc-icon" data-icon="sync" aria-hidden="true"></span><span data-text="syncLibrary"></span>
+                    </button>
+                </section>
+                <button class="mc-text-button mc-logout" type="button" data-action="logout-btn" data-text="logout"></button>
+            </main>
+            <div id="mc-mini-player" hidden>
+                <div class="mc-mini-progress" aria-hidden="true"></div>
+                <button id="mc-expand-player" type="button" data-label="nowPlaying">
+                    <span class="mc-art mc-art-mini mc-icon" data-icon="music_note" aria-hidden="true"><img alt="" hidden></span>
+                    <span class="mc-mini-meta"><strong id="mc-mini-title"></strong><small id="mc-mini-artist"></small></span>
+                </button>
+                <button id="mc-mini-play" class="mc-icon-button" type="button" data-icon="play_arrow" data-label="play"></button>
+                <button class="mc-icon-button" type="button" data-icon="skip_next" data-label="next" data-action="btn-next"></button>
+            </div>
+            <nav id="mc-navigation" data-label="mobileNavigation">
+                <button type="button" data-page="library" aria-current="page"><span class="mc-nav-icon mc-icon" data-icon="library_music" aria-hidden="true"></span><span data-text="library"></span></button>
+                <button type="button" data-page="favorites"><span class="mc-nav-icon mc-icon" data-icon="favorite" aria-hidden="true"></span><span data-text="liked"></span></button>
+                <button type="button" data-page="mine"><span class="mc-nav-icon mc-icon" data-icon="person" aria-hidden="true"></span><span data-text="mine"></span></button>
+            </nav>
+        </div>
+
+        <section id="mc-player" aria-labelledby="mc-playing-heading" hidden>
+            <header class="mc-top-bar">
+                <button id="mc-collapse-player" class="mc-icon-button" type="button" data-icon="expand_more" data-label="back"></button>
+                <h1 id="mc-playing-heading" data-text="nowPlaying" tabindex="-1"></h1>
+                <div id="mc-lyrics-track" hidden>
+                    <span class="mc-art mc-art-lyrics mc-icon" data-icon="music_note" aria-hidden="true"><img alt="" hidden></span>
+                </div>
+                <button id="mc-player-more" class="mc-icon-button" type="button" data-icon="more_vert" data-label="more"></button>
+            </header>
+            <div class="mc-player-body">
+                <div id="mc-player-content">
+                    <div class="mc-art mc-art-full mc-icon" data-icon="music_note" aria-hidden="true"><img alt="" hidden></div>
+                    <div id="mc-lyrics-slot" role="region" data-label="lyrics" hidden>
+                        <button id="mc-follow-lyrics" class="mc-text-button" type="button" data-text="followLyrics" data-label="followLyrics" hidden></button>
+                    </div>
+                    <div id="mc-song-details">
+                        <h2 id="mc-playing-title"></h2>
+                        <button id="mc-playing-favorite" class="mc-icon-button" type="button" data-icon="favorite" data-label="like" data-action="player-fav-btn" aria-pressed="false"></button>
+                        <div id="mc-song-tags"></div>
+                    </div>
+                </div>
+                <div class="mc-player-controls">
+                    <div id="mc-wave" aria-hidden="true"></div>
+                    <input id="mc-seek" type="range" min="0" max="1000" value="0" step="1" data-label="seek" disabled>
+                    <div class="mc-times"><span id="mc-elapsed">0:00</span><span id="mc-duration">0:00</span></div>
+                    <div class="mc-transport">
+                        <button id="mc-mode" class="mc-icon-button" type="button" data-icon="repeat" data-action="btn-mode"></button>
+                        <button class="mc-icon-button" type="button" data-icon="skip_previous" data-label="prev" data-action="btn-prev"></button>
+                        <button id="mc-main-play" class="mc-icon-button" type="button" data-icon="play_arrow" data-label="play"></button>
+                        <button class="mc-icon-button" type="button" data-icon="skip_next" data-label="next" data-action="btn-next"></button>
+                        <button id="mc-show-lyrics" class="mc-icon-button" type="button" data-icon="lyrics" data-label="lyrics" aria-pressed="false"></button>
+                    </div>
+                </div>
+            </div>
+        </section>
+        <dialog id="mc-actions" class="mc-bottom-sheet" aria-labelledby="mc-action-title">
+            <div class="mc-sheet-handle" aria-hidden="true"></div>
+            <h2 id="mc-action-title"></h2>
+            <div id="mc-action-list"></div>
+            <form method="dialog"><button class="mc-text-button" type="submit" data-text="close"></button></form>
+        </dialog>
+    </template>
+
+    <script src="native-playback.js?v=1" defer></script>
+    <script src="app.js?v=public-ip-1" defer></script>
+    <script src="android-admin.js?v=android-material-1" defer></script>
+    <script src="android-ui.js?v=8" defer></script>
 </body>
 </html>

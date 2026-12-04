@@ -163,14 +163,18 @@
             status.textContent = "开通码已复制。";
         } catch (_) {
             code.select();
-            status.textContent = "开通码已选中，按 Ctrl+C 复制。";
+            if (isAndroidApp) {
+                status.textContent = document.execCommand("copy") ? "开通码已复制。" : "长按开通码，然后点「复制」。";
+            } else status.textContent = "开通码已选中，按 Ctrl+C 复制。";
         }
     });
     document.getElementById("android-download").addEventListener("click", () => run(async () => {
         const item = current;
         if (!item) return;
         const response = await request("/" + item.id + "/apk");
-        const url = URL.createObjectURL(await response.blob());
+        const file = await response.blob();
+        if (await window.musicCloudAndroidUI?.saveFile(file, item.filename)) return;
+        const url = URL.createObjectURL(file);
         const link = document.createElement("a");
         link.href = url;
         link.download = item.filename;

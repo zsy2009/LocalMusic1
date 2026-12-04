@@ -22,6 +22,8 @@ backend/data/backend-service.log
 backend/data/backend-startup.log
 backend/data/*.log
 backend/data/tls/
+backend/data/ffmpeg/
+backend/data/audio_quality/
 backend/announcement_attachments/
 backups/
 __pycache__/

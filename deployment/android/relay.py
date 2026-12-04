@@ -17,6 +17,7 @@ PHONE_USER = re.compile(r"mc-([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})\Z")
 PASSWORD = re.compile(r"[A-Za-z0-9_-]{43}\Z")
 LOOPBACK = "127.0.0.1"
 RECHECK_SECONDS = 10
+RECHECK_GRACE_SECONDS = 30
 
 
 class HomeHTTPS(http.client.HTTPSConnection):
@@ -113,9 +114,14 @@ class RestrictedSSH(asyncssh.SSHServer):
             self.recheck = asyncio.create_task(self._check_connected_phone())
 
     async def _check_connected_phone(self):
+        clock = asyncio.get_running_loop().time
+        last_verified = clock()
         while True:
             await asyncio.sleep(RECHECK_SECONDS)
-            if await self.relay.allowed(self.phone_id, self.password) != 204:
+            result = await self.relay.allowed(self.phone_id, self.password)
+            if result == 204:
+                last_verified = clock()
+            elif result < 500 or clock() - last_verified >= RECHECK_GRACE_SECONDS:
                 self.conn.close()
                 return
 

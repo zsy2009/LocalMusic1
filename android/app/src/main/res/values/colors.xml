@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="music_surface">#F7FAF5</color>
+    <color name="music_surface_low">#F0F5EF</color>
+    <color name="music_surface_high">#E0EAE1</color>
+    <color name="music_on_surface">#191F1A</color>
+    <color name="music_on_variant">#48544C</color>
+    <color name="music_primary">#2B6547</color>
+    <color name="music_on_primary">#FFFFFF</color>
+    <color name="music_primary_container">#C0ECCF</color>
+    <color name="music_on_primary_container">#103C28</color>
+    <color name="music_secondary_container">#DBEADC</color>
+    <color name="music_on_secondary_container">#24372B</color>
+    <color name="music_outline">#77857A</color>
+    <color name="music_error">#A8322B</color>
+    <color name="music_error_container">#FFDAD5</color>
+    <color name="music_launcher_background">#C0ECCF</color>
+</resources>

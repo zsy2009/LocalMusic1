@@ -1,11 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="MusicCloudTheme" parent="android:style/Theme.Material.NoActionBar">
+    <style name="MusicCloudTheme" parent="Theme.Material3Expressive.DayNight.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:windowBackground">#101714</item>
-        <item name="android:windowLightStatusBar">false</item>
-        <item name="android:statusBarColor">#101714</item>
-        <item name="android:navigationBarColor">#101714</item>
-        <item name="android:colorAccent">#2CE478</item>
+        <item name="android:windowBackground">@color/music_surface</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="colorPrimary">@color/music_primary</item>
+        <item name="colorOnPrimary">@color/music_on_primary</item>
+        <item name="colorPrimaryContainer">@color/music_primary_container</item>
+        <item name="colorOnPrimaryContainer">@color/music_on_primary_container</item>
+        <item name="colorSecondaryContainer">@color/music_secondary_container</item>
+        <item name="colorOnSecondaryContainer">@color/music_on_secondary_container</item>
+        <item name="colorSurface">@color/music_surface</item>
+        <item name="colorSurfaceContainerLow">@color/music_surface_low</item>
+        <item name="colorSurfaceContainerHigh">@color/music_surface_high</item>
+        <item name="colorOnSurface">@color/music_on_surface</item>
+        <item name="colorOnSurfaceVariant">@color/music_on_variant</item>
+        <item name="colorOutline">@color/music_outline</item>
+        <item name="colorError">@color/music_error</item>
+        <item name="colorErrorContainer">@color/music_error_container</item>
     </style>
 </resources>

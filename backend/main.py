@@ -8,7 +8,10 @@ import mimetypes
 import re
 from datetime import datetime, timedelta
 from collections import defaultdict
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
+from dataclasses import asdict
+from pathlib import Path
+from typing import Literal
 
 from dotenv import load_dotenv
 import httpx
@@ -47,6 +50,7 @@ from pydantic import BaseModel
 
 from database import get_db_connection
 from android_activation import android_router
+from audio_quality import audio_info, available_qualities, media_tool, playback_file
 from lyrics import get_or_fetch_lyrics
 from scanner import scan_and_sync
 from auth import (
@@ -3954,95 +3958,52 @@ def lyrics(song_id: int, user: dict = Depends(get_current_user)):
 DEFAULT_RANGE_CHUNK = 2 * 1024 * 1024  # 2 MB per chunk when no end given
 
 
-@app.get("/api/song_info/{song_id}")
-async def get_song_info(song_id: int, token: str | None = None):
-    """Return real audio metadata from ffprobe for the quality selector."""
-    get_user_from_query_token(token, "stream")
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("SELECT FilePath FROM Songs WHERE SongID = ?", (song_id,))
-    row = cursor.fetchone()
-    cursor.close()
-    conn.close()
-
+def _song_audio_path(song_id: int) -> Path:
+    with closing(get_db_connection()) as conn, closing(conn.cursor()) as cursor:
+        cursor.execute("SELECT FilePath FROM Songs WHERE SongID = ?", (song_id,))
+        row = cursor.fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="Song not found")
-
-    file_path = row.FilePath
-    if not os.path.isfile(file_path):
+    file_path = Path(row.FilePath)
+    if not file_path.is_file():
         raise HTTPException(status_code=404, detail="File missing on disk")
+    return file_path
 
+
+@app.get("/api/song_info/{song_id}")
+def get_song_info(song_id: int, token: str | None = None):
+    """Return the source resolution and the available playback qualities."""
+    get_user_from_query_token(token, "stream")
     try:
-        cmd = [
-            "ffprobe", "-v", "quiet", "-print_format", "json",
-            "-show_streams", "-show_format", file_path
-        ]
-        result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="ignore")
-        data = json.loads(result.stdout)
-
-        # 精准提取音频流
-        audio_stream = next((s for s in data.get("streams", []) if s.get("codec_type") == "audio"), None)
-        if not audio_stream:
-            raise HTTPException(status_code=400, detail="未找到音频流")
-
-        codec_name = audio_stream.get("codec_name", "")
-        sample_rate = int(audio_stream.get("sample_rate", 0))
-
-        # 位深字段兼容 flac(bits_per_sample) / 部分格式(bits_per_raw_sample)
-        bits_per_sample = audio_stream.get("bits_per_raw_sample") or audio_stream.get("bits_per_sample") or 16
-        bits_per_sample = int(bits_per_sample)
-
-        # 整体码率优先从 format 节点取
-        bit_rate = data.get("format", {}).get("bit_rate") or audio_stream.get("bit_rate") or 0
-        bit_rate = int(bit_rate)
-
-        is_lossless = codec_name.lower() in ['flac', 'alac', 'wav', 'ape']
-
-        return {
-            "codec_name": codec_name,
-            "sample_rate": sample_rate,
-            "bit_rate": bit_rate,
-            "bits_per_sample": bits_per_sample,
-            "is_lossless": is_lossless,
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        print(f"探针读取失败: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        info = audio_info(_song_audio_path(song_id))
+    except OSError as error:
+        raise HTTPException(status_code=404, detail="File missing on disk") from error
+    return {**asdict(info), "available_qualities": available_qualities(info, media_tool("ffmpeg"))}
 
 
 @app.get("/api/stream/{song_id}")
-def stream_song(song_id: int, request: Request, token: str | None = None):
-    """Serve an audio file with HTTP 206 Range support.
-
-    - No ``Range`` header → 200 OK, stream the entire file.
-    - ``Range: bytes=0-`` → 206 Partial Content, serve the first 2 MB
-      (browser will issue follow‑up requests for the rest).
-    - ``Range: bytes=1024-2047`` → 206, serve that exact byte range.
-    """
+def stream_song(
+    song_id: int, request: Request, token: str | None = None,
+    quality: Literal["original", "hires", "lossless", "high", "standard"] = "original",
+):
+    """Serve the selected audio with byte ranges for controls and seeking."""
     get_user_from_query_token(token, "stream")
-    # ── Look up file path ─────────────────────────────────────────
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("SELECT FilePath FROM Songs WHERE SongID = ?", (song_id,))
-    row = cursor.fetchone()
-    cursor.close()
-    conn.close()
+    source = _song_audio_path(song_id)
+    try:
+        file_path, mime_type, actual_quality = playback_file(source, quality)
+        file_size = file_path.stat().st_size
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=404, detail="File missing on disk") from error
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f"Audio encoding failed for quality {quality}: {type(error).__name__}")
+        raise HTTPException(status_code=503, detail="Audio quality is temporarily unavailable") from error
 
-    if row is None:
-        raise HTTPException(status_code=404, detail="Song not found")
-
-    file_path = row.FilePath
-    if not os.path.isfile(file_path):
-        raise HTTPException(status_code=404, detail="File missing on disk")
-
-    file_size = os.path.getsize(file_path)
-
-    # ── Determine MIME type ────────────────────────────────────────
-    mime_type, _ = mimetypes.guess_type(file_path)
-    if mime_type is None:
-        mime_type = "audio/mpeg"
+    mime_type = mime_type or mimetypes.guess_type(file_path)[0] or "audio/mpeg"
+    stream_headers = {
+        "Accept-Ranges": "bytes",
+        "Access-Control-Allow-Origin": "*",
+        "X-MusicCloud-Quality": actual_quality,
+    }
 
     # ── Parse Range header ─────────────────────────────────────────
     range_header = request.headers.get("range")
@@ -4057,43 +4018,32 @@ def stream_song(song_id: int, request: Request, token: str | None = None):
                         break
                     yield data
 
-        headers = {
-            "Accept-Ranges": "bytes",
-            "Content-Length": str(file_size),
-            "Content-Type": mime_type,
-            "Access-Control-Allow-Origin": "*",
-        }
         return StreamingResponse(
             full_file_iterator(),
             status_code=200,
-            headers=headers,
+            headers={**stream_headers, "Content-Length": str(file_size)},
             media_type=mime_type,
         )
 
     # ── Range header present → parse start / end ───────────────────
     try:
-        range_value = range_header.strip().replace("bytes=", "")
-        parts = range_value.split("-", 1)
-
-        start = int(parts[0]) if parts[0] else 0
-
-        if parts[1]:
-            end = int(parts[1])
+        match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header.strip(), re.IGNORECASE)
+        if not match or not any(match.groups()):
+            raise ValueError("Invalid byte range")
+        first, last = match.groups()
+        if first:
+            start = int(first)
+            end = int(last) if last else start + DEFAULT_RANGE_CHUNK - 1
         else:
-            # Browser didn't provide an end → serve 2 MB from start
-            end = min(start + DEFAULT_RANGE_CHUNK - 1, file_size - 1)
+            start, end = max(0, file_size - int(last)), file_size - 1
+        end = min(end, file_size - 1)
 
-        if start >= file_size:
-            raise HTTPException(status_code=416, detail="Range not satisfiable")
-
-        # Clamp end to the last byte
-        if end >= file_size:
-            end = file_size - 1
-
-    except (ValueError, IndexError):
+    except ValueError:
         # Malformed header → fall back to serving the full file
         start = 0
         end = file_size - 1
+    if start > end:
+        raise HTTPException(status_code=416, detail="Range not satisfiable", headers={"Content-Range": f"bytes */{file_size}"})
 
     chunk_length = end - start + 1
 
@@ -4113,10 +4063,8 @@ def stream_song(song_id: int, request: Request, token: str | None = None):
     # ── 206 headers ────────────────────────────────────────────────
     headers = {
         "Content-Range": f"bytes {start}-{end}/{file_size}",
-        "Accept-Ranges": "bytes",
         "Content-Length": str(chunk_length),
-        "Content-Type": mime_type,
-        "Access-Control-Allow-Origin": "*",
+        **stream_headers,
     }
 
     return StreamingResponse(

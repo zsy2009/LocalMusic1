@@ -4,10 +4,13 @@
  * ──────────────────────────────────────────────────────────────── */
 
 const API_BASE = "";  // same-origin — no cross-origin prefix needed
+const isAndroidApp = document.documentElement.classList.contains("android-app");
+const nativePlayback = window.musicCloudPlayback || null;
 
 const startupUrl = new URL(window.location.href);
 if (navigator.userAgent.includes(" MusicCloudAndroid/") && startupUrl.searchParams.get("android-activation") === "1") {
     localStorage.removeItem("musiccloud_token");
+    nativePlayback?.clear();
     startupUrl.searchParams.delete("android-activation");
     history.replaceState(null, "", startupUrl);
 }
@@ -29,8 +32,8 @@ const coverImg    = document.getElementById("cover-img");
 const songTitle   = document.getElementById("song-title");
 const artistList  = document.getElementById("artist-list");
 const songAlbum   = document.getElementById("song-album");
-const audioPlayer = document.getElementById("audio-player");
-audioPlayer.crossOrigin = "anonymous";
+const audioPlayer = nativePlayback || document.getElementById("audio-player");
+if (!nativePlayback) audioPlayer.crossOrigin = "anonymous";
 
 // ── Web Audio API (spectrum visualizer) ─────────────────────────
 let isVisualizerInit = false;
@@ -201,6 +204,7 @@ let playStatsTimer = null;
 
 // View context tracking (for "locate current song" navigation)
 let currentViewContext = { type: 'folder', value: 'root' };
+let libraryRender = 0;
 let currentPlayingContext = null;
 let currentPlayingSong = null;
 let currentCustomAssetSong = null;
@@ -219,6 +223,7 @@ let currentWeatherState = null;
 let weatherRenderSeq = 0;
 let currentIpInfoState = { status: "detecting", ip: "", city: "" };
 let ipInfoRenderSeq = 0;
+let ipInfoRequest;
 let isNoLyricsNoticeVisible = false;
 let announcementAttachmentObjectUrls = [];
 const TICKET_USER_MAX_ATTACHMENTS = 9;
@@ -235,11 +240,29 @@ function authHeaders() {
     if (token) headers.Authorization = `Bearer ${token}`;
     return headers;
 }
+
+async function fetchPlayerData(url, options) {
+    if (!nativePlayback) return fetch(url, options);
+    const signal = options?.signal;
+    for (const delay of [500, 1000, 2000, 4000]) {
+        try {
+            const response = await fetch(url, options);
+            if (![502, 503, 504].includes(response.status)) return response;
+            response.body?.cancel().catch(() => {});
+        } catch (error) {
+            if (signal?.aborted || !(error instanceof TypeError)) throw error;
+        }
+        await new Promise(resolve => setTimeout(resolve, delay));
+    }
+    return fetch(url, options);
+}
+
 let authExpiredHandled = false;
 function handleAuthExpired() {
     if (authExpiredHandled) return;
     authExpiredHandled = true;
     localStorage.removeItem("musiccloud_token");
+    nativePlayback?.clear();
     try { showToast("登录状态已失效，请重新登录", true); } catch (_) {}
     setTimeout(() => window.location.reload(), 700);
 }
@@ -270,8 +293,9 @@ const I18N = {
         "customWeather": "自定义天气地区",
         "switch": "切换",
         "ipDetecting": "IP: 探测中...",
+        "ipUnavailable": "暂不可用",
         "detecting": "探测中...",
-        "estimated": "估算",
+        "estimated": "归属地估算",
         "stats": "听歌统计",
         "searchPlaceholder": "搜索歌曲名称或歌手...",
         "profileCenter": "个人中心",
@@ -412,8 +436,9 @@ const I18N = {
         "customWeather": "自訂天氣地區",
         "switch": "切換",
         "ipDetecting": "IP: 探測中...",
+        "ipUnavailable": "暫時無法取得",
         "detecting": "探測中...",
-        "estimated": "估算",
+        "estimated": "歸屬地估算",
         "stats": "听歌统计",
         "searchPlaceholder": "搜尋歌曲名稱或歌手...",
         "profileCenter": "個人中心",
@@ -554,8 +579,9 @@ const I18N = {
         "customWeather": "Custom weather location",
         "switch": "Change",
         "ipDetecting": "IP: Detecting...",
+        "ipUnavailable": "Unavailable",
         "detecting": "Detecting...",
-        "estimated": "Estimated",
+        "estimated": "Estimated region",
         "stats": "Listening stats",
         "searchPlaceholder": "Search songs or artists...",
         "profileCenter": "Profile",
@@ -696,8 +722,9 @@ const I18N = {
         "customWeather": "天気表示地域を設定",
         "switch": "変更",
         "ipDetecting": "IP: 検出中...",
+        "ipUnavailable": "取得できません",
         "detecting": "検出中...",
-        "estimated": "推定",
+        "estimated": "推定地域",
         "stats": "再生統計",
         "searchPlaceholder": "曲名またはアーティストを検索...",
         "profileCenter": "プロフィール",
@@ -838,8 +865,9 @@ const I18N = {
         "customWeather": "날씨 표시 지역 설정",
         "switch": "변경",
         "ipDetecting": "IP: 탐지 중...",
+        "ipUnavailable": "가져올 수 없음",
         "detecting": "탐지 중...",
-        "estimated": "추정",
+        "estimated": "추정 지역",
         "stats": "청취 통계",
         "searchPlaceholder": "곡명 또는 아티스트 검색...",
         "profileCenter": "프로필",
@@ -1124,13 +1152,8 @@ const I18N_EXTRA = {
         "deletePlaylistConfirm": "确定要永久删除歌单 “{name}” 吗？此操作不可逆。",
         "deletePlaylistFailed": "删除失败，请稍后重试",
         "filterHeader": "🔍 筛选结果: {keyword} ({count})",
-        "qualityOriginalHiRes": "原声 (Hi-Res)",
         "qualityLossless4416": "无损 (44.1k/16bit)",
         "qualityHigh320": "极高 (320kbps)",
-        "qualityStandard128": "标准 (128kbps)",
-        "qualityLosslessOriginal": "无损 (原声)",
-        "qualityHighOriginal": "极高 (原声)",
-        "qualityStandardOriginal": "标准 (原声)",
         "audioInfoFallback": "无法获取音频属性，采用默认选项",
         "noLyricsTitle": "该歌曲的歌词暂时无法显示",
         "noLyricsIntro": "可能原因如下（按常见程度由高到低排列）：",
@@ -1303,13 +1326,8 @@ const I18N_EXTRA = {
         "deletePlaylistConfirm": "Permanently delete playlist “{name}”? This cannot be undone.",
         "deletePlaylistFailed": "Delete failed. Please try again later.",
         "filterHeader": "🔍 Filter results: {keyword} ({count})",
-        "qualityOriginalHiRes": "Original (Hi-Res)",
         "qualityLossless4416": "Lossless (44.1k/16bit)",
         "qualityHigh320": "High (320kbps)",
-        "qualityStandard128": "Standard (128kbps)",
-        "qualityLosslessOriginal": "Lossless (original)",
-        "qualityHighOriginal": "High (original)",
-        "qualityStandardOriginal": "Standard (original)",
         "audioInfoFallback": "Could not fetch audio attributes; using default options",
         "noLyricsTitle": "Lyrics are not available for this song",
         "noLyricsIntro": "Possible reasons, from most to least common:",
@@ -1482,13 +1500,8 @@ const I18N_EXTRA = {
         "deletePlaylistConfirm": "確定要永久刪除歌單 “{name}” 吗？此操作不可逆。",
         "deletePlaylistFailed": "刪除失敗，請稍後重试",
         "filterHeader": "🔍 篩選結果: {keyword} ({count})",
-        "qualityOriginalHiRes": "原聲 (Hi-Res)",
         "qualityLossless4416": "無損 (44.1k/16bit)",
         "qualityHigh320": "極高 (320kbps)",
-        "qualityStandard128": "標準 (128kbps)",
-        "qualityLosslessOriginal": "無損 (原聲)",
-        "qualityHighOriginal": "極高 (原聲)",
-        "qualityStandardOriginal": "標準 (原聲)",
         "audioInfoFallback": "無法取得音訊屬性，採用預設选项",
         "noLyricsTitle": "该歌曲的歌詞暫時無法顯示",
         "noLyricsIntro": "可能原因如下（按常见程度由高到低排列）：",
@@ -1622,6 +1635,40 @@ for (const lang of I18N_LANGS) {
     Object.assign(I18N[lang], I18N_EXTRA_MOBILE_PATCH[lang] || I18N_EXTRA_MOBILE_PATCH.en || {});
 }
 
+const I18N_AUDIO_QUALITY = {
+    "zh-CN": {
+        audioQualityPreference: "音质偏好", qualitySource: "原声流", qualitySourceFormat: "原声 · {rate} kHz / {depth} bit",
+        qualitySourceBitrate: "原声 · {bitrate} kbps", qualityHiRes96: "高解析无损 · 96 kHz / 24 bit",
+        qualityLossless4416: "无损 · 44.1 kHz / 16 bit", qualityHigh320: "极高 · 320 kbps", qualityStandard120: "标准 · 120 kbps",
+        qualityCurrentlyPlaying: "当前 · {quality}", qualityPlaybackFallback: "这个档位暂时无法播放，已切回原声。",
+    },
+    "zh-TW": {
+        audioQualityPreference: "音質偏好", qualitySource: "原聲串流", qualitySourceFormat: "原聲 · {rate} kHz / {depth} bit",
+        qualitySourceBitrate: "原聲 · {bitrate} kbps", qualityHiRes96: "高解析無損 · 96 kHz / 24 bit",
+        qualityLossless4416: "無損 · 44.1 kHz / 16 bit", qualityHigh320: "極高 · 320 kbps", qualityStandard120: "標準 · 120 kbps",
+        qualityCurrentlyPlaying: "目前 · {quality}", qualityPlaybackFallback: "這個音質暫時無法播放，已切回原聲。",
+    },
+    en: {
+        audioQualityPreference: "Preferred quality", qualitySource: "Original", qualitySourceFormat: "Original · {rate} kHz / {depth} bit",
+        qualitySourceBitrate: "Original · {bitrate} kbps", qualityHiRes96: "Hi-Res Lossless · 96 kHz / 24 bit",
+        qualityLossless4416: "Lossless · 44.1 kHz / 16 bit", qualityHigh320: "Very High · 320 kbps", qualityStandard120: "Standard · 120 kbps",
+        qualityCurrentlyPlaying: "Current · {quality}", qualityPlaybackFallback: "This quality is temporarily unavailable. Playing the original audio.",
+    },
+    ja: {
+        audioQualityPreference: "優先する音質", qualitySource: "オリジナル", qualitySourceFormat: "オリジナル · {rate} kHz / {depth} bit",
+        qualitySourceBitrate: "オリジナル · {bitrate} kbps", qualityHiRes96: "ハイレゾロスレス · 96 kHz / 24 bit",
+        qualityLossless4416: "ロスレス · 44.1 kHz / 16 bit", qualityHigh320: "最高音質 · 320 kbps", qualityStandard120: "標準 · 120 kbps",
+        qualityCurrentlyPlaying: "現在 · {quality}", qualityPlaybackFallback: "この音質は一時的に利用できません。オリジナル音源で再生します。",
+    },
+    ko: {
+        audioQualityPreference: "선호 음질", qualitySource: "원본", qualitySourceFormat: "원본 · {rate} kHz / {depth} bit",
+        qualitySourceBitrate: "원본 · {bitrate} kbps", qualityHiRes96: "고해상도 무손실 · 96 kHz / 24 bit",
+        qualityLossless4416: "무손실 · 44.1 kHz / 16 bit", qualityHigh320: "매우 높음 · 320 kbps", qualityStandard120: "표준 · 120 kbps",
+        qualityCurrentlyPlaying: "현재 · {quality}", qualityPlaybackFallback: "이 음질을 일시적으로 사용할 수 없어 원본으로 재생합니다.",
+    },
+};
+for (const lang of I18N_LANGS) Object.assign(I18N[lang], I18N_AUDIO_QUALITY[lang]);
+
 let currentLang = localStorage.getItem(I18N_LANG_KEY) || "zh-CN";
 if (!I18N_LANGS.includes(currentLang)) currentLang = "zh-CN";
 
@@ -1705,13 +1752,19 @@ async function renderIpInfoStateForCurrentLang() {
     const ipEstimatedLabel = document.getElementById('ip-estimated-label');
     if (ipEstimatedLabel) ipEstimatedLabel.textContent = t('estimated');
     if (state.status === 'success') {
-        if (ipText) ipText.textContent = `IP: ${state.ip || '--'}`;
+        if (ipText) ipText.textContent = `IP: ${state.ip}`;
+        if (ipLocText) ipLocText.textContent = state.city || '--';
+        if (!state.city) return;
         const translatedCity = await translatedRegionLabel([state.city], 'ip-location');
         if (seq !== ipInfoRenderSeq) return;
-        if (ipLocText) ipLocText.textContent = translatedCity || state.city || '--';
+        if (ipLocText) ipLocText.textContent = translatedCity || state.city;
         return;
     }
-    if (state.status === 'failed') { if (ipText) ipText.textContent = `IP: ${t('weatherFailed')}`; if (ipLocText) ipLocText.textContent = '--'; return; }
+    if (state.status === 'failed') {
+        if (ipText) ipText.textContent = `IP: ${t('ipUnavailable')}`;
+        if (ipLocText) ipLocText.textContent = '--';
+        return;
+    }
     if (ipText) ipText.textContent = t('ipDetecting');
     if (ipLocText) ipLocText.textContent = t('detecting');
 }
@@ -1757,6 +1810,7 @@ function applyI18n() {
     }
 
     setAttr('#sel-quality-desktop', 'title', 'qualityTitle');
+    updateAudioQualityControls();
     updateVisualizerToggleButton();
     setAttr('#btn-mode', 'title', MODES[currentModeIndex]?.titleKey || 'modeList');
     setAttr('#player-fav-btn', 'title', 'favorite');
@@ -1881,10 +1935,12 @@ function applyI18n() {
         locateBtn.textContent = t('locateCurrent');
         locateBtn.title = t('locateCurrentTitle');
     }
+    window.musicCloudAndroidUI?.translate();
 }
 
 async function rerenderCurrentViewForLanguage() {
     if (!playerPanel || playerPanel.style.display === "none") return;
+    if (window.musicCloudAndroidUI?.rerenderFilter()) return;
     if (currentViewContext.type === "folder") {
         renderDirectory(currentViewContext.value || "root");
     } else if (currentViewContext.type === "playlist" && currentViewContext.value) {
@@ -1960,6 +2016,7 @@ function saveLastPlayedSong(song) {
         console.warn("Failed to save last played song locally", e);
     }
 
+    if (nativePlayback) return;
     fetch(`${API_BASE}/api/users/me/last-played`, {
         method: "PUT",
         headers: authHeaders(),
@@ -1980,7 +2037,7 @@ function getLastPlayedSongInfo() {
 
 async function fetchLastPlayedSongInfo() {
     try {
-        const resp = await fetch(`${API_BASE}/api/users/me/last-played`, {
+        const resp = await fetchPlayerData(`${API_BASE}/api/users/me/last-played`, {
             headers: authHeaders(),
         });
         if (resp.ok) {
@@ -2048,6 +2105,7 @@ function updatePlayingRowHighlight(songId, { scroll = false, smooth = true } = {
 
 function renderSongHome(song) {
     if (!song) return;
+    window.musicCloudAndroidUI?.prepareSongHome(song);
     renderDirectory(song.Folder || "root");
 }
 
@@ -2064,15 +2122,18 @@ function flashSongRow(row) {
 }
 
 async function restoreLastPlayedSong() {
+    const viewAtStart = libraryRender;
     const saved = await fetchLastPlayedSongInfo();
     if (!saved || !saved.songId) return;
 
     const song = songMap[Number(saved.songId)];
     if (!song) return;
 
-    renderSongHome(song);
+    if (isAndroidApp && currentSongId) return;
+    const keepCurrentView = isAndroidApp && viewAtStart !== libraryRender;
+    if (!keepCurrentView) renderSongHome(song);
 
-    currentPlayingPlaylist = [...currentViewPlaylist];
+    currentPlayingPlaylist = keepCurrentView ? (libraryTree.folders[song.Folder] || allSongsRaw).slice() : currentViewPlaylist.slice();
     currentPlayingIndex = currentPlayingPlaylist.findIndex(item => item.SongID === song.SongID);
     if (currentPlayingIndex < 0) currentPlayingIndex = 0;
 
@@ -2102,7 +2163,7 @@ function showToast(msg, isError = false) {
 /* ── Favorites data ──────────────────────────────────────────────── */
 async function fetchFavorites() {
     try {
-        const resp = await fetch(`${API_BASE}/api/favorites`, { headers: authHeaders() });
+        const resp = await fetchPlayerData(`${API_BASE}/api/favorites`, { headers: authHeaders() });
         if (!resp.ok) return;
         const favs = await resp.json();
         myFavorites = new Set(favs.map(s => s.SongID));
@@ -2151,6 +2212,7 @@ async function toggleFavorite(songId, btn) {
         if (songId === currentSongId) {
             updatePlayerFavBtn();
         }
+        window.musicCloudAndroidUI?.favoriteChanged(songId, data.is_favorite);
 
     } catch (e) { console.error("toggleFavorite error:", e); }
 }
@@ -2533,6 +2595,7 @@ async function openTicketModal(prefill = {}) {
     setTicketMessage(ticketCreateMsg, "");
     setTicketMessage(ticketReplyMsg, "");
     openModal(ticketModal);
+    if (prefill.title && !isCurrentUserAdmin()) window.musicCloudAndroidUI?.setModalPane(ticketModal, 'create');
     await loadTickets(true);
 }
 
@@ -3127,8 +3190,9 @@ pwdSaveBtn.addEventListener("click", async () => {
         profileMsg.textContent = t("passwordChanged");
         profileMsg.classList.add("success");
         pwdOld.value = pwdNew.value = pwdConfirm.value = "";
-        setTimeout(() => {
+        setTimeout(async () => {
             localStorage.removeItem("musiccloud_token");
+            await nativePlayback?.clear();
             location.reload();
         }, 1500);
     } catch (e) { profileMsg.textContent = t("requestFailed"); profileMsg.classList.add("error"); }
@@ -3561,8 +3625,9 @@ if (adminUserList) {
 }
 
 // Logout
-logoutBtn.addEventListener("click", () => {
+logoutBtn.addEventListener("click", async () => {
     localStorage.removeItem("musiccloud_token");
+    await nativePlayback?.clear();
     window.location.reload();
 });
 
@@ -3671,9 +3736,22 @@ async function initPlayer() {
     loginPanel.style.display = "none";
     playerPanel.style.display = "block";
     resetPlayerUI();
+    const playbackConnection = nativePlayback?.attach(getToken());
+    await Promise.all([fetchFavorites(), fetchMyPlaylists()]);
     await loadUserProfile();
     await loadLibrary();
-    await restoreLastPlayedSong();
+    await playbackConnection;
+    const nativeSong = nativePlayback && songMap[nativePlayback.id];
+    if (nativeSong && !currentSongId) {
+        currentPlayingPlaylist = nativePlayback.queueIds.map(id => songMap[Number(id)]).filter(Boolean);
+        if (!currentPlayingPlaylist.length) currentPlayingPlaylist = [nativeSong];
+        currentPlayingIndex = currentPlayingPlaylist.findIndex(song => song.SongID === nativeSong.SongID);
+        await playSong(nativeSong, { fromNative: true, save: false, smoothScroll: false });
+    } else {
+        await restoreLastPlayedSong();
+    }
+
+    if (isAndroidApp) return;
 
     // 强制修正视口高度，消除 iOS Safari 地址栏导致的溢出抖动
     function enforceVisualViewport() {
@@ -3734,11 +3812,9 @@ if (loginForm) {
 /* ── Load library ──────────────────────────────────────────────── */
 async function loadLibrary() {
     try {
-        const resp = await fetch(`${API_BASE}/api/songs`, { headers: authHeaders() });
+        const resp = await fetchPlayerData(`${API_BASE}/api/songs`, { headers: authHeaders() });
         if (!resp.ok) throw new Error(t("songListFetchFailed"));
         const songs = await resp.json();
-        if (!songs.length) return;
-
         // 全局多级排序：歌手 → 专辑 → 音轨号/标题
         songs.sort((a, b) => {
             const artistA = (a.Artists && a.Artists.length > 0) ? a.Artists[0] : t("unknown");
@@ -3774,12 +3850,17 @@ async function loadLibrary() {
                 libraryTree.folders[song.Folder].push(song);
             }
         });
-        renderDirectory("root");
-    } catch (e) { console.error("loadLibrary error:", e); }
+        if (!window.musicCloudAndroidUI?.restoreLibraryAfterRefresh()) renderDirectory("root");
+    } catch (e) {
+        console.error("loadLibrary error:", e);
+        window.musicCloudAndroidUI?.libraryFailed();
+    }
 }
 
 /* ── Navigation & Rendering ────────────────────────────────────── */
 function renderDirectory(folderName) {
+    libraryRender++;
+    const android = window.musicCloudAndroidUI;
     currentFolderContext = folderName;
     currentViewContext = { type: 'folder', value: folderName };
     centerNav.innerHTML = "";
@@ -3787,70 +3868,91 @@ function renderDirectory(folderName) {
     searchInput.value = ""; // 清空搜索框
 
     if (folderName === "root") {
+        const group = android?.libraryGroup();
         // ── My Playlists ──────────────────────────────────────────
-        const plHeader = document.createElement("div");
-        plHeader.className = "dir-header";
-        plHeader.textContent = t("myPlaylists");
-        centerList.appendChild(plHeader);
+        if (!group || group === "playlists") {
+            const plHeader = document.createElement("div");
+            plHeader.className = "dir-header";
+            plHeader.textContent = t("myPlaylists");
+            if (!group) centerList.appendChild(plHeader);
 
-        const createBtn = document.createElement("button");
-        createBtn.className = "folder-item";
-        createBtn.textContent = t("newPlaylist");
-        createBtn.addEventListener("click", () => openModal(document.getElementById("playlist-create-modal")));
-        centerList.appendChild(createBtn);
+            const createBtn = document.createElement("button");
+            createBtn.className = "folder-item";
+            createBtn.textContent = t("newPlaylist");
+            if (android) {
+                createBtn.dataset.icon = "add";
+                createBtn.textContent = t("newPlaylist").replace(/^➕\s*/, "");
+            }
+            createBtn.addEventListener("click", () => openModal(document.getElementById("playlist-create-modal")));
+            centerList.appendChild(createBtn);
 
-        if (myPlaylists.length) {
-            myPlaylists.forEach(playlist => {
-                const container = document.createElement("div");
-                container.className = "folder-item playlist-item-container";
+            if (myPlaylists.length) {
+                myPlaylists.forEach(playlist => {
+                    const container = document.createElement("div");
+                    container.className = "folder-item playlist-item-container";
 
-                const nameSpan = document.createElement("div");
-                nameSpan.className = "playlist-name-span";
-                nameSpan.textContent = `🎵 ${playlist.Name}`;
-                nameSpan.addEventListener("click", () => renderPlaylist(playlist));
+                    const nameSpan = document.createElement(android ? "button" : "div");
+                    nameSpan.className = "playlist-name-span";
+                    nameSpan.textContent = android ? playlist.Name : `🎵 ${playlist.Name}`;
+                    if (android) nameSpan.dataset.icon = "queue_music";
+                    nameSpan.addEventListener("click", () => renderPlaylist(playlist));
 
-                const delBtn = document.createElement("button");
-                delBtn.className = "delete-playlist-btn";
-                delBtn.textContent = "🗑️";
-                delBtn.title = t("deletePlaylistTitle");
-                delBtn.addEventListener("click", async (e) => {
-                    e.stopPropagation();
-                    if (confirm(t("deletePlaylistConfirm", { name: playlist.Name }))) {
-                        try {
-                            const res = await fetch(`${API_BASE}/api/playlists/${playlist.PlaylistID}`, {
-                                method: "DELETE",
-                                headers: { "Authorization": `Bearer ${getToken()}` }
-                            });
-                            if (res.ok) {
-                                await fetchMyPlaylists();
-                                renderDirectory("root");
-                            } else {
-                                alert(t("deletePlaylistFailed"));
+                    const delBtn = document.createElement("button");
+                    delBtn.className = "delete-playlist-btn";
+                    delBtn.title = t("deletePlaylistTitle");
+                    if (android) {
+                        delBtn.dataset.icon = "delete";
+                        delBtn.setAttribute("aria-label", delBtn.title);
+                    } else delBtn.textContent = "🗑️";
+                    delBtn.addEventListener("click", async (e) => {
+                        e.stopPropagation();
+                        if (confirm(t("deletePlaylistConfirm", { name: playlist.Name }))) {
+                            try {
+                                const res = await fetch(`${API_BASE}/api/playlists/${playlist.PlaylistID}`, {
+                                    method: "DELETE",
+                                    headers: { "Authorization": `Bearer ${getToken()}` }
+                                });
+                                if (res.ok) {
+                                    await fetchMyPlaylists();
+                                    renderDirectory("root");
+                                } else {
+                                    alert(t("deletePlaylistFailed"));
+                                }
+                            } catch (err) {
+                                console.error("delete playlist error", err);
                             }
-                        } catch (err) {
-                            console.error("delete playlist error", err);
                         }
-                    }
-                });
+                    });
 
-                container.appendChild(nameSpan);
-                container.appendChild(delBtn);
-                centerList.appendChild(container);
-            });
+                    container.appendChild(nameSpan);
+                    container.appendChild(delBtn);
+                    centerList.appendChild(container);
+                });
+            }
         }
 
         // ── Folder buttons ───────────────────────────────────────
         const folderNames = Object.keys(libraryTree.folders).sort();
-        if (folderNames.length) {
-            const header = document.createElement("div"); header.className = "dir-header"; header.textContent = t("folders"); centerList.appendChild(header);
+        if ((!group || group === "folders") && folderNames.length) {
+            if (!group) {
+                const header = document.createElement("div"); header.className = "dir-header"; header.textContent = t("folders"); centerList.appendChild(header);
+            }
             folderNames.forEach(name => {
-                const btn = document.createElement("button"); btn.className = "folder-item"; btn.textContent = `📁 ${name}`;
+                const btn = document.createElement("button");
+                btn.className = "folder-item";
+                btn.textContent = android ? name : `📁 ${name}`;
+                if (android) btn.dataset.icon = "folder";
                 btn.addEventListener("click", () => renderDirectory(name));
                 centerList.appendChild(btn);
             });
         }
-        currentViewPlaylist = [...libraryTree.root];
-        const header = document.createElement("div"); header.className = "dir-header"; header.textContent = t("rootSongs", { count: currentViewPlaylist.length }); centerList.appendChild(header);
+        currentViewPlaylist = group === "songs" ? allSongsRaw.slice() : group === "playlists" ? [] : libraryTree.root.slice();
+        if (!group || (group === "folders" && currentViewPlaylist.length)) {
+            const header = document.createElement("div");
+            header.className = "dir-header";
+            header.textContent = t("rootSongs", { count: currentViewPlaylist.length });
+            centerList.appendChild(header);
+        }
         currentViewPlaylist.forEach((song, idx) => centerList.appendChild(buildSongRow(song, idx)));
     } else {
         const backBtn = document.createElement("button"); backBtn.className = "nav-back"; backBtn.textContent = t("backRoot");
@@ -3861,6 +3963,7 @@ function renderDirectory(folderName) {
         const header = document.createElement("div"); header.className = "dir-header"; header.textContent = `📁 ${folderName} (${currentViewPlaylist.length})`; centerList.appendChild(header);
         currentViewPlaylist.forEach((song, idx) => centerList.appendChild(buildSongRow(song, idx)));
     }
+    android?.libraryRendered();
 }
 
 function buildSongRow(song, idx) {
@@ -3872,15 +3975,15 @@ function buildSongRow(song, idx) {
     const artists = (song.Artists && song.Artists.length) ? song.Artists.join(", ") : "—";
 
     // Song info (clickable → play) — 双行结构：标题 + 歌手
-    const info = document.createElement("div");
+    const info = document.createElement(isAndroidApp ? "button" : "div");
     info.className = "song-info";
     info.title = `${song.Title} — ${artists}`;
 
-    const titleDiv = document.createElement("div");
+    const titleDiv = document.createElement(isAndroidApp ? "span" : "div");
     titleDiv.className = "song-row-title";
     titleDiv.textContent = song.Title || t("unknownSong");
 
-    const artistDiv = document.createElement("div");
+    const artistDiv = document.createElement(isAndroidApp ? "span" : "div");
     artistDiv.className = "song-row-artist";
     artistDiv.textContent = artists;
 
@@ -3938,6 +4041,7 @@ function buildSongRow(song, idx) {
     actionsDiv.appendChild(addBtn);
     actionsDiv.appendChild(customBtn);
     row.appendChild(actionsDiv);
+    window.musicCloudAndroidUI?.decorateSong(row, song);
 
     return row;
 }
@@ -3951,6 +4055,10 @@ function setCustomAssetMessage(message, isError = false) {
 function updateSongCustomAssetState(songId, patch = {}) {
     const id = Number(songId);
     if (!id) return;
+    const previousCover = songMap[id]?.CoverPath;
+    if (patch.HasCustomCover && patch.CoverPath && previousCover?.startsWith(`${patch.CoverPath}?v=`)) {
+        patch = { ...patch, CoverPath: previousCover };
+    }
     const apply = (song) => {
         if (!song || Number(song.SongID) !== id) return;
         if (Object.prototype.hasOwnProperty.call(patch, "CoverPath")) song.CoverPath = patch.CoverPath;
@@ -3974,6 +4082,10 @@ function updateSongCustomAssetState(songId, patch = {}) {
             const mobileCover = document.getElementById("mobile-cover-img");
             if (mobileCover) mobileCover.src = coverImg.src;
         }
+    }
+    if (patch.CoverPath !== undefined) {
+        window.musicCloudAndroidUI?.updateCover(id, patch.CoverPath);
+        if (patch.CoverPath !== previousCover) nativePlayback?.command('artwork', { id, cover: patch.CoverPath || '' });
     }
 }
 
@@ -4005,7 +4117,8 @@ async function saveCustomCover() {
         const resp = await fetch(API_BASE + "/api/custom-assets/" + currentCustomAssetSong.SongID + "/cover", { method: "POST", headers: { "Authorization": "Bearer " + getToken() }, body: formData });
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok) throw new Error(data.detail || "cover save failed");
-        updateSongCustomAssetState(currentCustomAssetSong.SongID, { CoverPath: data.cover_path, DefaultCoverPath: data.default_cover_path, HasCustomCover: true });
+        const cover = `${data.cover_path}?v=${Date.now()}`;
+        updateSongCustomAssetState(currentCustomAssetSong.SongID, { CoverPath: cover, DefaultCoverPath: data.default_cover_path, HasCustomCover: true });
         customCoverUpload.value = "";
         setCustomAssetMessage(t("customAssetsSaved"));
         showToast(t("customAssetsSaved"));
@@ -4069,15 +4182,16 @@ function renderPlaylistSelectList() {
         return;
     }
     myPlaylists.forEach(pl => {
-        const item = document.createElement("div");
+        const item = document.createElement(isAndroidApp ? "button" : "div");
         item.className = "playlist-select-item";
-        item.textContent = `📋 ${pl.Name}`;
+        item.textContent = isAndroidApp ? pl.Name : `📋 ${pl.Name}`;
         item.addEventListener("click", async () => {
             try {
-                await fetch(`${API_BASE}/api/playlists/${pl.PlaylistID}/songs`, {
+                const response = await fetch(`${API_BASE}/api/playlists/${pl.PlaylistID}/songs`, {
                     method: "POST", headers: authHeaders(),
                     body: JSON.stringify({ song_id: songIdToAdd }),
                 });
+                if (!response.ok) throw new Error();
                 showToast(t("addedToPlaylist", { name: pl.Name }));
                 closeModal(document.getElementById("playlist-select-modal"));
             } catch (e) { showToast(t("addFailed"), true); }
@@ -4087,6 +4201,7 @@ function renderPlaylistSelectList() {
 }
 
 async function renderPlaylist(playlist) {
+    const request = ++libraryRender;
     currentFolderContext = playlist.Name;
     currentViewContext = { type: 'playlist', value: playlist };
     centerNav.innerHTML = "";
@@ -4103,6 +4218,9 @@ async function renderPlaylist(playlist) {
     header.className = "dir-header";
     header.textContent = `📋 ${playlist.Name}`;
     centerList.appendChild(header);
+    currentViewPlaylist = [];
+    const android = window.musicCloudAndroidUI;
+    android?.libraryRendered();
 
     try {
         const resp = await fetch(`${API_BASE}/api/playlists/${playlist.PlaylistID}/songs`, {
@@ -4110,6 +4228,7 @@ async function renderPlaylist(playlist) {
         });
         if (!resp.ok) throw new Error(t("playlistFetchFailed"));
         const songs = await resp.json();
+        if (libraryRender !== request) return;
 
         currentViewPlaylist = [...songs];
         if (!songs.length) {
@@ -4121,21 +4240,25 @@ async function renderPlaylist(playlist) {
             songs.forEach((song, idx) => centerList.appendChild(buildSongRow(song, idx)));
         }
     } catch (e) {
+        if (libraryRender !== request) return;
         const err = document.createElement("div");
         err.className = "center-empty";
         err.textContent = t("playlistLoadFailedInline");
         centerList.appendChild(err);
     }
+    android?.libraryRendered();
 }
 
 /* ── Filter & Search Logic ─────────────────────────────────────── */
 searchInput.addEventListener("input", (e) => {
     const keyword = e.target.value.trim().toLowerCase();
+    if (window.musicCloudAndroidUI?.handleSearch(keyword)) return;
     if (!keyword) return renderDirectory(currentFolderContext);
     filterAndRenderList("search", keyword);
 });
 
 function filterAndRenderList(type, keyword) {
+    libraryRender++;
     centerNav.innerHTML = ""; centerList.innerHTML = "";
     
     const backBtn = document.createElement("button"); backBtn.className = "nav-back"; backBtn.textContent = t("clearFilter");
@@ -4162,6 +4285,7 @@ function filterAndRenderList(type, keyword) {
     } else {
         filtered.forEach((song, idx) => centerList.appendChild(buildSongRow(song, idx)));
     }
+    window.musicCloudAndroidUI?.libraryRendered({ type, keyword });
 }
 
 /* ── Web Audio Visualizer ──────────────────────────────────────── */
@@ -4188,6 +4312,7 @@ function normalizeVisualizerEnabled(value) {
 }
 
 function clearVisualizerCanvas() {
+    nativePlayback?.stopSpectrum();
     if (visualizerUsesWorker && visualizerWorker) {
         visualizerWorker.postMessage({ type: "clear" });
         visualizerFramePending = false;
@@ -4253,6 +4378,7 @@ if (visualizerToggleBtn) {
     visualizerToggleBtn.addEventListener("click", async () => {
         const previous = isVisualizerEnabled;
         const next = !previous;
+        visualizerToggleBtn.disabled = true;
         applyVisualizerPreference(next);
         try {
             await saveVisualizerPreference(next);
@@ -4261,6 +4387,8 @@ if (visualizerToggleBtn) {
             console.error("save visualizer preference error:", e);
             applyVisualizerPreference(previous);
             showToast(t("visualizerSaveFailed"), true);
+        } finally {
+            visualizerToggleBtn.disabled = false;
         }
     });
 }
@@ -4303,6 +4431,11 @@ function initVisualizerRenderer() {
 
 function initVisualizer() {
     if (isVisualizerInit) return;  // ensure media element is only wired once
+    if (nativePlayback) {
+        initVisualizerRenderer();
+        isVisualizerInit = true;
+        return;
+    }
     audioCtx = new (window.AudioContext || window.webkitAudioContext)();
     analyser = audioCtx.createAnalyser();
 
@@ -4325,7 +4458,7 @@ function initVisualizer() {
 }
 
 function drawVisualizer() {
-    if (!isVisualizerEnabled) {
+    if (!isVisualizerEnabled || (isAndroidApp && (document.hidden || audioPlayer.paused || visCanvas.offsetParent === null))) {
         if (!visualizerDisabledFrameCleared) clearVisualizerCanvas();
         visualizerLoopActive = false;
         return;
@@ -4333,9 +4466,9 @@ function drawVisualizer() {
     requestAnimationFrame(drawVisualizer);
 
     visualizerDisabledFrameCleared = false;
-    if (!analyser || !visDataArray) return;
+    if (!nativePlayback && (!analyser || !visDataArray)) return;
 
-    const isMobile = window.innerWidth <= 768;
+    const isMobile = !isAndroidApp && window.innerWidth <= 768;
     if (isMobile) {
         if (!visualizerWasMobile) {
             if (visualizerUsesWorker && visualizerWorker) {
@@ -4349,7 +4482,14 @@ function drawVisualizer() {
     }
     visualizerWasMobile = false;
 
-    analyser.getByteFrequencyData(visDataArray);
+    if (nativePlayback) {
+        visDataArray = nativePlayback.readSpectrum();
+        if (!visDataArray) return;
+        visMinIndex = 0;
+        visMaxIndex = visDataArray.length;
+    } else {
+        analyser.getByteFrequencyData(visDataArray);
+    }
 
     if (visualizerUsesWorker && visualizerWorker) {
         const now = performance.now();
@@ -4429,8 +4569,105 @@ function drawVisualizerOnMainThread() {
 }
 
 /* ── Core Playback ─────────────────────────────────────────────── */
+const AUDIO_QUALITY_LABELS = {
+    original: 'qualitySource',
+    hires: 'qualityHiRes96',
+    lossless: 'qualityLossless4416',
+    high: 'qualityHigh320',
+    standard: 'qualityStandard120',
+};
+const audioQualitySelects = ['sel-quality-desktop', 'sel-quality-mobile'].map(id => document.getElementById(id));
+let currentAudioInfo = null;
+let availableAudioQualities = ['original'];
+let activeAudioQuality = 'original';
+let audioQualityLoading = false;
+let activeAudioSource = null;
+let playbackRequest = 0;
+
+function preferredAudioQuality() {
+    const quality = localStorage.getItem('musiccloud_quality');
+    return Object.hasOwn(AUDIO_QUALITY_LABELS, quality) ? quality : 'original';
+}
+
+function audioQualityLabel(quality) {
+    if (quality === 'original' && currentAudioInfo) {
+        const { is_lossless, sample_rate, bits_per_sample, bit_rate } = currentAudioInfo;
+        if (is_lossless && sample_rate > 0 && bits_per_sample > 0) {
+            return t('qualitySourceFormat', { rate: sample_rate / 1000, depth: bits_per_sample });
+        }
+        if (bit_rate > 0) return t('qualitySourceBitrate', { bitrate: Math.round(bit_rate / 1000) });
+    }
+    return t(AUDIO_QUALITY_LABELS[quality]);
+}
+
+function populateAudioQualitySelect(select) {
+    select.replaceChildren(...availableAudioQualities.map(quality => new Option(audioQualityLabel(quality), quality)));
+    select.value = activeAudioQuality;
+    select.disabled = audioQualityLoading;
+}
+
+function updateAudioQualityControls() {
+    audioQualitySelects.forEach(populateAudioQualitySelect);
+    window.musicCloudAndroidUI?.syncAudioQuality();
+}
+
+function setAudioSource(songId, quality, { autoplay, position = 0 }) {
+    if (nativePlayback) {
+        const songs = currentPlayingPlaylist.length ? currentPlayingPlaylist : [currentPlayingSong];
+        const currentIndex = songs[currentPlayingIndex]?.SongID === songId
+            ? currentPlayingIndex : songs.findIndex(song => song.SongID === songId);
+        const queue = currentIndex >= 0 ? songs : [currentPlayingSong];
+        activeAudioQuality = quality;
+        nativePlayback.load({
+            songs: queue.map(song => ({ id: song.SongID, title: song.Title || t('unknownSong'),
+                artist: song.Artists?.join(', ') || t('unknownArtist'), album: song.Album || t('unknownAlbum'),
+                cover: song.CoverPath || '' })),
+            index: Math.max(0, currentIndex), quality, preferred: preferredAudioQuality(), position, autoplay,
+            mode: currentModeIndex, speed: audioPlayer.playbackRate, muted: audioPlayer.muted,
+        });
+        updateAudioQualityControls();
+        return;
+    }
+    activeAudioSource?.controller.abort();
+    const controller = new AbortController();
+    const source = { controller, position, loading: true };
+    activeAudioSource = source;
+    activeAudioQuality = quality;
+    const listener = { once: true, signal: controller.signal };
+    audioPlayer.addEventListener('loadedmetadata', () => { source.loading = false; }, listener);
+    if (quality !== 'original') {
+        audioPlayer.addEventListener('error', () => {
+            if (!audioPlayer.error || currentSongId !== songId) return;
+            setAudioSource(songId, 'original', {
+                autoplay: source.loading ? autoplay : !audioPlayer.paused,
+                position: source.loading ? source.position : audioPlayer.currentTime,
+            });
+            showToast(t('qualityPlaybackFallback'), true);
+        }, listener);
+    }
+    audioPlayer.src = `${API_BASE}/api/stream/${songId}?token=${encodeURIComponent(getToken())}&quality=${quality}`;
+    if (position > 0) audioPlayer.currentTime = position;
+    if (autoplay) audioPlayer.play().catch(() => {});
+    else audioPlayer.pause();
+    updateAudioQualityControls();
+}
+
+function setPreferredAudioQuality(preferred) {
+    if (!Object.hasOwn(AUDIO_QUALITY_LABELS, preferred)) return;
+    localStorage.setItem('musiccloud_quality', preferred);
+    const available = availableAudioQualities.includes(preferred) ? preferred : 'original';
+    if (currentSongId && !audioQualityLoading && available !== activeAudioQuality) {
+        setAudioSource(currentSongId, available, {
+            autoplay: !audioPlayer.paused,
+            position: activeAudioSource?.loading ? activeAudioSource.position : audioPlayer.currentTime,
+        });
+    } else updateAudioQualityControls();
+}
+
 async function playSong(song, options = {}) {
-    const { autoplay = true, save = true, smoothScroll = true } = options;
+    const { autoplay = true, save = true, smoothScroll = true, fromNative = false } = options;
+    const request = ++playbackRequest;
+    if (nativePlayback && !fromNative) nativePlayback.expect(song.SongID);
 
     // Clear any pending play‑stats timer from the previous song
     if (playStatsTimer) { clearTimeout(playStatsTimer); playStatsTimer = null; }
@@ -4442,6 +4679,13 @@ async function playSong(song, options = {}) {
     currentPlayingContext = { ...currentViewContext };
 
     currentSongId = song.SongID;
+    if (isAndroidApp) resetLyricsView();
+    activeAudioSource?.controller.abort();
+    currentAudioInfo = null;
+    availableAudioQualities = ['original'];
+    activeAudioQuality = 'original';
+    audioQualityLoading = true;
+    updateAudioQualityControls();
     if (save) saveLastPlayedSong(song);
     songTitle.textContent = song.Title || t("unknownSong");
 
@@ -4469,48 +4713,32 @@ async function playSong(song, options = {}) {
 
     // Refresh UI highlight and keep the current song in a comfortable position.
     updatePlayingRowHighlight(song.SongID, { scroll: true, smooth: smoothScroll });
-    const qualitySelects = [document.getElementById("sel-quality-desktop"), document.getElementById("sel-quality-mobile")];
+    window.musicCloudAndroidUI?.songChanged();
+    let audioData = null;
     try {
-        const infoResp = await fetch(`${API_BASE}/api/song_info/${song.SongID}?token=${encodeURIComponent(getToken())}`);
-        if (infoResp.ok) {
-            const audioData = await infoResp.json();
-            qualitySelects.forEach(sel => {
-                if (!sel) return;
-                // 彻底清空原有所有 Option
-                while (sel.firstChild) {
-                    sel.removeChild(sel.firstChild);
-                }
-
-                if (audioData.is_lossless && (audioData.sample_rate > 48000 || audioData.bits_per_sample > 16)) {
-                    sel.add(new Option(t("qualityOriginalHiRes"), "original"));
-                    sel.add(new Option(t("qualityLossless4416"), "lossless"));
-                    sel.add(new Option(t("qualityHigh320"), "high"));
-                    sel.add(new Option(t("qualityStandard128"), "standard"));
-                } else if (audioData.is_lossless) {
-                    sel.add(new Option(t("qualityLosslessOriginal"), "original"));
-                    sel.add(new Option(t("qualityHigh320"), "high"));
-                    sel.add(new Option(t("qualityStandard128"), "standard"));
-                } else if (!audioData.is_lossless && audioData.bit_rate >= 256000) {
-                    sel.add(new Option(t("qualityHighOriginal"), "original"));
-                    sel.add(new Option(t("qualityStandard128"), "standard"));
-                } else {
-                    sel.add(new Option(t("qualityStandardOriginal"), "original"));
-                }
-
-                const savedQuality = localStorage.getItem("musiccloud_quality") || "original";
-                const optionExists = Array.from(sel.options).some(opt => opt.value === savedQuality);
-                sel.value = optionExists ? savedQuality : "original";
-            });
-        }
-    } catch (e) {
-        console.error(t("audioInfoFallback"), e);
+        const response = await fetchPlayerData(`${API_BASE}/api/song_info/${song.SongID}?token=${encodeURIComponent(getToken())}`);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        audioData = await response.json();
+    } catch (error) {
+        console.warn(t("audioInfoFallback"), error);
+    }
+    if (request !== playbackRequest) return;
+    currentAudioInfo = audioData;
+    const advertised = Array.isArray(audioData?.available_qualities) ? audioData.available_qualities : [];
+    availableAudioQualities = Object.keys(AUDIO_QUALITY_LABELS).filter(quality => quality === 'original' || advertised.includes(quality));
+    const preferred = preferredAudioQuality();
+    const quality = availableAudioQualities.includes(preferred) ? preferred : 'original';
+    audioQualityLoading = false;
+    if (fromNative) {
+        activeAudioQuality = nativePlayback.quality;
+        if (!availableAudioQualities.includes(activeAudioQuality)) availableAudioQualities.push(activeAudioQuality);
+        updateAudioQualityControls();
+    } else {
+        setAudioSource(song.SongID, quality, { autoplay });
     }
 
-    const currentQuality = localStorage.getItem("musiccloud_quality") || "original";
-    audioPlayer.src = `${API_BASE}/api/stream/${song.SongID}?token=${encodeURIComponent(getToken())}&quality=${currentQuality}`;
-
     // ── Media Session metadata (lock screen / system controls) ──
-    if ("mediaSession" in navigator) {
+    if (!nativePlayback && "mediaSession" in navigator) {
         const artworkUrl = song.CoverPath ? API_BASE + song.CoverPath : "";
         const artistStr = (song.Artists && song.Artists.length) ? song.Artists.join(", ") : t("unknownArtist");
         navigator.mediaSession.metadata = new MediaMetadata({
@@ -4524,18 +4752,43 @@ async function playSong(song, options = {}) {
         });
     }
 
-    if (autoplay) {
-        audioPlayer.play().catch(() => {});
-        coverImg.classList.add("is-playing");
-    } else {
-        audioPlayer.pause();
+    if (!autoplay && !fromNative) {
         coverImg.classList.remove("is-playing");
         if (btnPlayPause) btnPlayPause.textContent = "▶️";
     }
 
     updatePlayerFavBtn();
+    window.musicCloudAndroidUI?.syncPlayback();
 
     await loadLyrics(song.SongID);
+}
+
+if (nativePlayback) {
+    nativePlayback.addEventListener('trackchange', () => {
+        const song = songMap[nativePlayback.id];
+        if (!song) return;
+        currentPlayingIndex = currentPlayingPlaylist[nativePlayback.index]?.SongID === song.SongID
+            ? nativePlayback.index : currentPlayingPlaylist.findIndex(item => item.SongID === song.SongID);
+        if (currentSongId !== song.SongID) playSong(song, { fromNative: true });
+    });
+    nativePlayback.addEventListener('settingschange', () => {
+        currentModeIndex = nativePlayback.mode;
+        window.musicCloudAndroidUI?.syncPlayback();
+        if (currentSongId !== nativePlayback.id || audioQualityLoading) return;
+        const actual = nativePlayback.quality;
+        if (activeAudioQuality !== 'original' && actual === 'original') showToast(t('qualityPlaybackFallback'), true);
+        activeAudioQuality = actual;
+        if (!availableAudioQualities.includes(actual)) availableAudioQualities.push(actual);
+        updateAudioQualityControls();
+    });
+    nativePlayback.addEventListener('error', () => {
+        if (nativePlayback.error === 401) handleAuthExpired();
+        else showToast(t('loadFailed'), true);
+    });
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) clearVisualizerCanvas();
+        else startVisualizerIfNeeded();
+    });
 }
 
 // 播放控制条事件
@@ -4547,6 +4800,7 @@ audioPlayer.addEventListener("play", () => {
     } else {
         clearVisualizerCanvas();
     }
+    if (nativePlayback) return;
     // 30 s continuous playback → report play stats
     if (playStatsTimer) clearTimeout(playStatsTimer);
     if (currentSongId) {
@@ -4569,11 +4823,13 @@ audioPlayer.addEventListener("pause", () => {
 /* ── Playback Controls (Prev/Next/Mode) ────────────────────────── */
 btnMode.addEventListener("click", () => {
     currentModeIndex = (currentModeIndex + 1) % MODES.length;
+    nativePlayback?.setMode(currentModeIndex);
     btnMode.textContent = MODES[currentModeIndex].icon;
     btnMode.title = t(MODES[currentModeIndex].titleKey);
 });
 
 function playNext() {
+    if (nativePlayback) { nativePlayback.next(); return; }
     if (!currentPlayingPlaylist.length) return;
     if (currentModeIndex === 2) { // 随机
         currentPlayingIndex = Math.floor(Math.random() * currentPlayingPlaylist.length);
@@ -4584,6 +4840,7 @@ function playNext() {
 }
 
 function playPrev() {
+    if (nativePlayback) { nativePlayback.previous(); return; }
     if (!currentPlayingPlaylist.length) return;
     if (currentModeIndex === 2) { // 随机
         currentPlayingIndex = Math.floor(Math.random() * currentPlayingPlaylist.length);
@@ -4616,6 +4873,7 @@ playerFavBtn.addEventListener("click", (e) => {
 
 // Nav-favorites — render "我喜欢的音乐" in center panel
 navFavorites.addEventListener("click", async () => {
+    const request = ++libraryRender;
     currentFolderContext = "favorites";
     currentViewContext = { type: 'favorites', value: null };
     centerNav.innerHTML = "";
@@ -4632,11 +4890,15 @@ navFavorites.addEventListener("click", async () => {
     header.className = "dir-header";
     header.textContent = t("favorites");
     centerList.appendChild(header);
+    currentViewPlaylist = [];
+    const android = window.musicCloudAndroidUI;
+    android?.libraryRendered();
 
     try {
         const resp = await fetch(`${API_BASE}/api/favorites`, { headers: authHeaders() });
         if (!resp.ok) throw new Error();
         const songs = await resp.json();
+        if (libraryRender !== request) return;
         // Refresh the local set from the fresh response
         myFavorites = new Set(songs.map(s => s.SongID));
         currentViewPlaylist = [...songs];
@@ -4649,11 +4911,13 @@ navFavorites.addEventListener("click", async () => {
             songs.forEach((s, idx) => centerList.appendChild(buildSongRow(s, idx)));
         }
     } catch (e) {
+        if (libraryRender !== request) return;
         const err = document.createElement("div");
         err.className = "center-empty";
         err.textContent = t("loadFailed");
         centerList.appendChild(err);
     }
+    android?.libraryRendered();
 });
 
 // ── Sync library button ────────────────────────────────────────
@@ -4722,14 +4986,14 @@ if (syncLibraryBtn) {
 })();
 
 // ── Media Session action handlers (system media keys / lock screen) ─
-if ("mediaSession" in navigator) {
+if (!nativePlayback && "mediaSession" in navigator) {
     navigator.mediaSession.setActionHandler("play", () => audioPlayer.play());
     navigator.mediaSession.setActionHandler("pause", () => audioPlayer.pause());
     navigator.mediaSession.setActionHandler("previoustrack", () => playPrev());
     navigator.mediaSession.setActionHandler("nexttrack", () => playNext());
 }
 
-audioPlayer.addEventListener("ended", () => {
+if (!nativePlayback) audioPlayer.addEventListener("ended", () => {
     if (currentModeIndex === 1) { // 单曲循环
         audioPlayer.currentTime = 0;
         audioPlayer.play();
@@ -4756,6 +5020,7 @@ function resetLyricsView() {
         cancelAnimationFrame(lyricScrollFrame);
         lyricScrollFrame = 0;
     }
+    window.musicCloudAndroidUI?.resetLyricScroll();
 }
 
 function createNoLyricsNoticeElement() {
@@ -4813,6 +5078,10 @@ function createLyricLine(item, idx) {
     li.textContent = item.text;
     li.dataset.index = idx;
     li.dataset.time = item.time;
+    if (isAndroidApp) {
+        li.tabIndex = 0;
+        li.setAttribute("role", "button");
+    }
     return li;
 }
 
@@ -4832,13 +5101,16 @@ function renderMobileLyrics() {
 
 async function loadLyrics(songId) {
     resetLyricsView();
+    const request = playbackRequest;
     try {
-        const resp = await fetch(`${API_BASE}/api/lyrics/${songId}`, { headers: authHeaders() });
+        const resp = await fetchPlayerData(`${API_BASE}/api/lyrics/${songId}`, { headers: authHeaders() });
+        if (request !== playbackRequest) return;
         if (!resp.ok) {
             showNoLyricsNotice();
             return;
         }
         const data = await resp.json();
+        if (request !== playbackRequest) return;
         if (!data.lyrics || !String(data.lyrics).trim()) {
             showNoLyricsNotice();
             return;
@@ -4863,7 +5135,9 @@ async function loadLyrics(songId) {
         });
         lyricsUL.replaceChildren(fragment);
         renderMobileLyrics();
+        if (isAndroidApp) syncLyricsToTime();
     } catch (e) {
+        if (request !== playbackRequest) return;
         console.error("loadLyrics error:", e);
         showNoLyricsNotice();
     }
@@ -4921,17 +5195,21 @@ function centerLyricLine(container, line, extraOffset = 0) {
 function updateActiveLyric(activeIdx) {
     if (activeLyricEl) activeLyricEl.classList.remove("active-lyric");
     if (activeMobileLyricEl) activeMobileLyricEl.classList.remove("active-lyric");
+    if (isAndroidApp) activeMobileLyricEl?.removeAttribute("aria-current");
 
     activeLyricEl = activeIdx >= 0 ? lyricLineEls[activeIdx] : null;
     activeMobileLyricEl = activeIdx >= 0 ? mobileLyricLineEls[activeIdx] : null;
 
     if (activeLyricEl) activeLyricEl.classList.add("active-lyric");
     if (activeMobileLyricEl) activeMobileLyricEl.classList.add("active-lyric");
+    if (isAndroidApp) activeMobileLyricEl?.setAttribute("aria-current", "true");
 
     if (lyricScrollFrame) cancelAnimationFrame(lyricScrollFrame);
     lyricScrollFrame = requestAnimationFrame(() => {
         lyricScrollFrame = 0;
-        if (window.innerWidth > 768) {
+        if (isAndroidApp) {
+            window.musicCloudAndroidUI?.updateLyricScroll();
+        } else if (window.innerWidth > 768) {
             centerLyricLine(lyricsContainer, activeLyricEl);
         } else {
             const mobileLyricsContainer = document.getElementById("mobile-lyrics-container");
@@ -4940,36 +5218,41 @@ function updateActiveLyric(activeIdx) {
     });
 }
 
-audioPlayer.addEventListener("timeupdate", () => {
+function syncLyricsToTime() {
     if (!lyricsData.length) return;
     const activeIdx = findLyricIndex(audioPlayer.currentTime);
     if (activeIdx === currentLyricIndex) return;
     currentLyricIndex = activeIdx;
     updateActiveLyric(activeIdx);
-});
+}
+audioPlayer.addEventListener("timeupdate", syncLyricsToTime);
 
 /* ─────────────────────────────────────────────────────────────────
  *  Auto‑login check — runs on every page load
  * ──────────────────────────────────────────────────────────────── */
 
-(async function checkAuthAndInit() {
+async function checkAuthAndInit() {
     const token = getToken();
     if (!token) return;  // No saved token → show login panel (default)
 
     try {
-        const resp = await fetch(`${API_BASE}/api/users/me`, {
+        const resp = await fetchPlayerData(`${API_BASE}/api/users/me`, {
             headers: { "Authorization": `Bearer ${token}` },
         });
-        if (!resp.ok) throw new Error("Token invalid");
-        // Token is valid → skip login, init the player directly
-        await fetchFavorites();
-        await fetchMyPlaylists();
-        await initPlayer();
+        if (token !== getToken()) return;
+        if (resp.status === 401 || resp.status === 403) {
+            localStorage.removeItem("musiccloud_token");
+            nativePlayback?.clear();
+            return;
+        }
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     } catch (e) {
-        // Token expired / invalid → purge it, stay on login screen
-        localStorage.removeItem("musiccloud_token");
+        if (nativePlayback && token === getToken()) setTimeout(checkAuthAndInit, 4000);
+        return;
     }
-})();
+    await initPlayer();
+}
+checkAuthAndInit();
 
 // ── Panel resizer (center ↔ right) ──────────────────────────────
 const resizer = document.getElementById("panel-resizer");
@@ -5242,6 +5525,7 @@ async function fetchWeather(queryCity, displayCity, displayDistrict, adcode) {
 
 
 async function initLocationAndWeather() {
+    if (!isAndroidApp) getIpInfo();
     currentWeatherState = { status: 'loading' };
     await renderWeatherStateForCurrentLang();
 
@@ -5282,25 +5566,36 @@ async function initLocationAndWeather() {
         currentWeatherState = { status: 'unknown' };
         await renderWeatherStateForCurrentLang();
     }
-
-    currentIpInfoState = { status: 'detecting', ip: '', city: '' };
-    await renderIpInfoStateForCurrentLang();
-    getIpInfo();
 }
 
 
 async function getIpInfo() {
+    ipInfoRequest?.abort();
+    const request = new AbortController();
+    ipInfoRequest = request;
+    currentIpInfoState = { status: 'detecting' };
+    renderIpInfoStateForCurrentLang();
+    const timeout = setTimeout(() => request.abort(), 9000);
     try {
-        const resp = await fetch(`${API_BASE}/api/get-ip-info`);
-        if (!resp.ok) throw new Error('Backend unavailable');
+        const url = isAndroidApp ? '/api/android/public-ip' : `${API_BASE}/api/get-ip-info`;
+        const resp = await fetch(url, { cache: 'no-store', signal: request.signal });
+        if (!resp.ok) throw new Error(`IP lookup failed (HTTP ${resp.status})`);
         const data = await resp.json();
-        currentIpInfoState = { status: 'success', ip: data.ip || '', city: data.city || '' };
-        await renderIpInfoStateForCurrentLang();
-    } catch (e) {
-        logRegionTranslationError('ip-location', e);
-        currentIpInfoState = { status: 'failed', ip: '', city: '' };
-        await renderIpInfoStateForCurrentLang();
+        if (ipInfoRequest !== request) return;
+        const ip = typeof data.ip === 'string' ? data.ip.trim() : '';
+        if (!ip) throw new Error('Public IP missing');
+        const region = isAndroidApp ? data.region : data.city;
+        const city = typeof region === 'string' ? region.trim().replace(/^中国\s+/u, '') : '';
+        currentIpInfoState = { status: 'success', ip, city };
+    } catch (error) {
+        if (ipInfoRequest !== request) return;
+        logRegionTranslationError('ip-location', error);
+        currentIpInfoState = { status: 'failed' };
+    } finally {
+        clearTimeout(timeout);
     }
+    ipInfoRequest = null;
+    await renderIpInfoStateForCurrentLang();
 }
 
 // Region data & cascading dropdowns (AMap China primary)
@@ -5630,34 +5925,13 @@ window.addEventListener('load', () => {
     });
 })();
 
+audioQualitySelects.forEach(select => {
+    select.addEventListener('change', () => setPreferredAudioQuality(select.value));
+});
+
 // ── Mobile tab navigation ────────────────────────────────────────
-/* ── 音质选择器双轨同步 ─────────────────────────────────────── */
-function setupQualitySelector(id) {
-    const sel = document.getElementById(id);
-    if (!sel) return;
-    sel.addEventListener("change", (e) => {
-        const newQ = e.target.value;
-        localStorage.setItem("musiccloud_quality", newQ);
-
-        // 同步另一个选择器
-        const otherId = id === "sel-quality-desktop" ? "sel-quality-mobile" : "sel-quality-desktop";
-        const otherSel = document.getElementById(otherId);
-        if (otherSel) otherSel.value = newQ;
-
-        // 换源续播
-        if (currentSongId) {
-            const wasPlaying = !audioPlayer.paused;
-            const savedTime = audioPlayer.currentTime;
-            audioPlayer.src = `${API_BASE}/api/stream/${currentSongId}?token=${encodeURIComponent(getToken())}&quality=${newQ}`;
-            audioPlayer.currentTime = savedTime;
-            if (wasPlaying) audioPlayer.play().catch(() => {});
-        }
-    });
-}
-setupQualitySelector("sel-quality-desktop");
-setupQualitySelector("sel-quality-mobile");
-
 (function initMobileTabs() {
+    if (isAndroidApp) return;
     const tabs = document.querySelectorAll('.tab-item');
     const views = document.querySelectorAll('.mobile-view');
     if (!tabs.length) return;

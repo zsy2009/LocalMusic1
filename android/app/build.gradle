@@ -5,7 +5,6 @@ plugins {
 def tlsHost = providers.gradleProperty('musiccloudHttpsHost').orElse('musiccloud.home.arpa')
 def caFile = providers.gradleProperty('musiccloudCaFile').orElse('')
 def trustResources = layout.buildDirectory.dir('generated/musiccloudRes')
-def playerLogo = rootProject.file('../frontend/logo.png')
 
 android {
     namespace 'org.musiccloud.android'
@@ -16,8 +15,8 @@ android {
         applicationId 'org.musiccloud.android'
         minSdk 26
         targetSdk 35
-        versionCode 1
-        versionName '1.0.0'
+        versionCode 7
+        versionName '1.2.3'
         buildConfigField 'String', 'TLS_HOST', '"' + tlsHost.get() + '"'
     }
 
@@ -36,7 +35,6 @@ tasks.register('generateMusicCloudResources') {
     inputs.property('host', tlsHost)
     inputs.property('ca', caFile)
     if (caFile.get()) inputs.file(file(caFile.get()))
-    inputs.file(playerLogo)
     outputs.dir(trustResources)
 
     doLast {
@@ -48,20 +46,6 @@ tasks.register('generateMusicCloudResources') {
         delete generated
         def xmlDir = new File(generated, 'xml')
         xmlDir.mkdirs()
-        def drawable = new File(generated, 'drawable-nodpi')
-        drawable.mkdirs()
-        def source = javax.imageio.ImageIO.read(playerLogo)
-        if (source == null) throw new GradleException('Cannot read the MusicCloud logo')
-        def icon = new java.awt.image.BufferedImage(192, 192, java.awt.image.BufferedImage.TYPE_INT_ARGB)
-        def drawing = icon.createGraphics()
-        drawing.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION,
-                java.awt.RenderingHints.VALUE_INTERPOLATION_BICUBIC)
-        def scale = Math.min(192d / source.width, 192d / source.height)
-        int width = Math.round(source.width * scale)
-        int height = Math.round(source.height * scale)
-        drawing.drawImage(source, (192 - width).intdiv(2), (192 - height).intdiv(2), width, height, null)
-        drawing.dispose()
-        javax.imageio.ImageIO.write(icon, 'png', new File(drawable, 'musiccloud_logo.png'))
         def domainConfig = ''
         if (caFile.get()) {
             copy {
@@ -87,6 +71,10 @@ tasks.register('generateMusicCloudResources') {
 tasks.named('preBuild').configure { dependsOn 'generateMusicCloudResources' }
 
 dependencies {
+    implementation 'com.google.android.material:material:1.14.0'
     implementation 'androidx.webkit:webkit:1.13.0'
+    implementation 'androidx.media3:media3-exoplayer:1.8.1'
+    implementation 'androidx.media3:media3-session:1.8.1'
+    implementation 'androidx.media3:media3-datasource-okhttp:1.8.1'
     implementation 'com.github.mwiede:jsch:2.28.9'
 }

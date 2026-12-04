@@ -23,6 +23,8 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.security.cert.CertPathValidatorException;
+import java.security.cert.CertificateException;
 import java.util.Base64;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -31,77 +33,133 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 
 import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLPeerUnverifiedException;
 
 final class MusicCloudProxy implements Closeable {
     private static final String LOOPBACK = "127.0.0.1";
     private static final int TIMEOUT = 10_000;
+    private static final int CHANNEL_TIMEOUT = 6_000;
     private final Activation.Settings settings;
-    private final Session ssh;
+    private final String relayAddress;
+    private final int sshPort;
     private final ServerSocket listener;
     private final ExecutorService forwarding = Executors.newCachedThreadPool();
     private final Semaphore connectionSlots = new Semaphore(24);
     private final Set<Socket> clients = ConcurrentHashMap.newKeySet();
+    private volatile Session ssh;
+    private volatile boolean channelUnavailable;
     private volatile boolean closed;
+    private Exception dialError;
+    private long retryAfter;
+    private int dialFailures;
 
     static final class IdentityError extends IOException {}
     static final class AuthorizationError extends IOException {}
 
     static MusicCloudProxy open(Activation.Settings settings, String host, int port)
             throws IOException, JSchException {
-        JSch jsch = new JSch();
-        PinnedHost pin = new PinnedHost(settings.fingerprint);
-        jsch.setHostKeyRepository(pin);
-        Session ssh = jsch.getSession(settings.username, host, port);
-        ssh.setPassword(settings.password);
-        RelayBanner banner = new RelayBanner();
-        ssh.setUserInfo(banner);
-        ssh.setConfig("StrictHostKeyChecking", "yes");
-        ssh.setConfig("server_host_key", "ecdsa-sha2-nistp256");
-        ssh.setConfig("kex", "ecdh-sha2-nistp256,diffie-hellman-group14-sha256");
-        ssh.setConfig("PreferredAuthentications", "password");
-        ssh.setServerAliveInterval(12_000);
-        ssh.setServerAliveCountMax(2);
-        ssh.setDaemonThread(true);
+        MusicCloudProxy proxy = new MusicCloudProxy(settings, host, port);
         try {
-            ssh.connect(TIMEOUT);
-            MusicCloudProxy proxy = new MusicCloudProxy(settings, ssh);
-            try {
-                proxy.probe();
-                return proxy;
-            } catch (IOException error) {
-                proxy.close();
-                throw error;
-            }
-        } catch (JSchException error) {
-            ssh.disconnect();
-            if (pin.mismatch) throw new IdentityError();
-            if (!banner.homeUnavailable && error.getMessage() != null
-                    && error.getMessage().startsWith("Auth fail")) throw new AuthorizationError();
-            throw error;
-        } catch (IOException error) {
-            ssh.disconnect();
+            proxy.probe();
+            return proxy;
+        } catch (IOException | JSchException error) {
+            proxy.close();
             throw error;
         }
     }
 
-    private MusicCloudProxy(Activation.Settings settings, Session ssh) throws IOException {
+    MusicCloudProxy(Activation.Settings settings, String host, int port) throws IOException {
         this.settings = settings;
-        this.ssh = ssh;
+        relayAddress = host;
+        sshPort = port;
         listener = new ServerSocket(0, 24, InetAddress.getByName(LOOPBACK));
         forwarding.execute(this::accept);
+    }
+
+    private synchronized Session session() throws IOException, JSchException {
+        if (closed) throw new IOException("The local proxy is closed");
+        if (ssh != null && ssh.isConnected()) return ssh;
+        if (dialError != null && retryAfter - System.nanoTime() > 0) {
+            if (dialError instanceof IOException error) throw error;
+            throw (JSchException) dialError;
+        }
+        try {
+            ssh = dial();
+            dialError = null;
+            dialFailures = 0;
+            return ssh;
+        } catch (IOException | JSchException error) {
+            dialError = error;
+            retryAfter = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(retryDelay(dialFailures));
+            dialFailures = Math.min(4, dialFailures + 1);
+            throw error;
+        }
+    }
+
+    static long retryDelay(int failedAttempts) {
+        return 500L << Math.min(4, failedAttempts);
+    }
+
+    private Session dial() throws IOException, JSchException {
+        JSch jsch = new JSch();
+        PinnedHost pin = new PinnedHost(settings.fingerprint);
+        jsch.setHostKeyRepository(pin);
+        Session newSession = jsch.getSession(settings.username, relayAddress, sshPort);
+        newSession.setPassword(settings.password);
+        RelayBanner banner = new RelayBanner();
+        newSession.setUserInfo(banner);
+        newSession.setConfig("StrictHostKeyChecking", "yes");
+        newSession.setConfig("server_host_key", "ecdsa-sha2-nistp256");
+        newSession.setConfig("kex", "ecdh-sha2-nistp256,diffie-hellman-group14-sha256");
+        newSession.setConfig("PreferredAuthentications", "password");
+        newSession.setServerAliveInterval(12_000);
+        newSession.setServerAliveCountMax(2);
+        newSession.setDaemonThread(true);
+        try {
+            newSession.connect(TIMEOUT);
+            return newSession;
+        } catch (JSchException error) {
+            newSession.disconnect();
+            if (pin.mismatch) throw new IdentityError();
+            if (!banner.homeUnavailable && error.getMessage() != null
+                    && error.getMessage().startsWith("Auth fail")) throw new AuthorizationError();
+            throw error;
+        }
+    }
+
+    static boolean isCertificateError(Throwable error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof CertificateException || cause instanceof CertPathValidatorException
+                    || cause instanceof SSLPeerUnverifiedException) return true;
+        }
+        return false;
+    }
+
+    static boolean isAuthorizationError(Throwable error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof AuthorizationError || cause instanceof IdentityError) return true;
+        }
+        return false;
     }
 
     int port() {
         return listener.getLocalPort();
     }
 
-    boolean connected() {
-        return !closed && ssh.isConnected();
+    boolean needsProbe() {
+        Session current = ssh;
+        return !closed && (channelUnavailable || current == null || !current.isConnected());
     }
 
-    private void probe() throws IOException {
+    void ensureConnected() throws IOException, JSchException {
+        session();
+    }
+
+    void probe() throws IOException, JSchException {
+        ensureConnected();
         URL url = new URL("https", settings.httpsHost, "/api/android/ready");
         Proxy proxy = new Proxy(Proxy.Type.HTTP, new InetSocketAddress(LOOPBACK, port()));
         HttpsURLConnection request = (HttpsURLConnection) url.openConnection(proxy);
@@ -109,6 +167,7 @@ final class MusicCloudProxy implements Closeable {
         request.setReadTimeout(TIMEOUT);
         request.setInstanceFollowRedirects(false);
         request.setUseCaches(false);
+        request.setRequestProperty("Connection", "close");
         try {
             if (request.getResponseCode() != 200) throw new IOException("MusicCloud HTTPS is unavailable");
             try (InputStream body = request.getInputStream()) {
@@ -165,18 +224,32 @@ final class MusicCloudProxy implements Closeable {
                 reply(response, "403 Forbidden");
                 return;
             }
-            channel = (ChannelDirectTCPIP) ssh.openChannel("direct-tcpip");
-            channel.setHost(LOOPBACK);
-            channel.setPort(settings.relayPort);
-            channel.setOrgIPAddress(LOOPBACK);
-            channel.setOrgPort(socket.getPort());
+            Session active;
+            try {
+                active = session();
+                channel = (ChannelDirectTCPIP) active.openChannel("direct-tcpip");
+                channel.setHost(LOOPBACK);
+                channel.setPort(settings.relayPort);
+                channel.setOrgIPAddress(LOOPBACK);
+                channel.setOrgPort(socket.getPort());
+            } catch (IOException | JSchException unavailable) {
+                channelUnavailable = true;
+                reply(response, "502 Bad Gateway");
+                return;
+            }
             try (InputStream fromHome = channel.getInputStream(); OutputStream toHome = channel.getOutputStream()) {
+                long started = System.nanoTime();
                 try {
-                    channel.connect(TIMEOUT);
+                    channel.connect(CHANNEL_TIMEOUT);
                 } catch (JSchException unavailable) {
+                    channelUnavailable = true;
+                    if (System.nanoTime() - started >= TimeUnit.MILLISECONDS.toNanos(CHANNEL_TIMEOUT)) {
+                        retireSession(active);
+                    }
                     reply(response, "502 Bad Gateway");
                     return;
                 }
+                channelUnavailable = false;
                 socket.setSoTimeout(0);
                 reply(response, "200 Connection established");
                 sending = forwarding.submit(() -> {
@@ -188,7 +261,7 @@ final class MusicCloudProxy implements Closeable {
                 });
                 transfer(fromHome, response);
             }
-        } catch (IOException | JSchException | RejectedExecutionException ignored) {
+        } catch (IOException | RejectedExecutionException ignored) {
             // Closing the streams lets WebView report an interrupted request.
         } finally {
             if (channel != null) channel.disconnect();
@@ -227,14 +300,27 @@ final class MusicCloudProxy implements Closeable {
         try { socket.close(); } catch (IOException ignored) {}
     }
 
+    /** Retire the old network's SSH session while keeping the loopback proxy address. */
+    synchronized void networkChanged() {
+        dialError = null;
+        dialFailures = 0;
+        retireSession(ssh);
+    }
+
+    private synchronized void retireSession(Session old) {
+        if (old == null || ssh != old) return;
+        ssh = null;
+        old.disconnect();
+    }
+
     @Override
     public synchronized void close() {
         if (closed) return;
         closed = true;
         try { listener.close(); } catch (IOException ignored) {}
         for (Socket client : clients) closeSocket(client);
-        ssh.disconnect();
         forwarding.shutdownNow();
+        networkChanged();
     }
 
     private static final class PinnedHost implements HostKeyRepository {
