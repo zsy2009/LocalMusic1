@@ -197,9 +197,9 @@ final class PlaybackArtwork implements BitmapLoader, AutoCloseable {
             synchronized (this) {
                 if (pending.get(uri) != request) return;
                 boolean retryable = !(error instanceof PlaybackTransport.UnavailableArtwork)
-                        && !MusicCloudProxy.isCertificateError(error) && !MusicCloudProxy.isAuthorizationError(error);
+                        && !PlaybackTransport.isTerminalFailure(error);
                 if (retryable && (request.displayed || (canPrefetch && request.failures < 2))) {
-                    schedule(uri, request, MusicCloudProxy.retryDelay(request.failures));
+                    schedule(uri, request, PlaybackTransport.retryDelay(request.failures));
                     request.failures = Math.min(4, request.failures + 1);
                 } else {
                     pending.remove(uri);

@@ -6,10 +6,11 @@
 const API_BASE = "";  // same-origin — no cross-origin prefix needed
 const isAndroidApp = document.documentElement.classList.contains("android-app");
 const isAndroidLogin = document.documentElement.classList.contains("android-login");
+const isAndroidDirect = document.documentElement.classList.contains("android-direct");
 const nativePlayback = window.musicCloudPlayback || null;
 
 const startupUrl = new URL(window.location.href);
-if (navigator.userAgent.includes(" MusicCloudAndroid/") && startupUrl.searchParams.get("android-activation") === "1") {
+if (!isAndroidDirect && isAndroidLogin && startupUrl.searchParams.get("android-activation") === "1") {
     localStorage.removeItem("musiccloud_token");
     nativePlayback?.clear();
     startupUrl.searchParams.delete("android-activation");

@@ -1,4 +1,4 @@
-"""Encrypt the connection settings and add them to a signed release APK."""
+"""Sign release APKs and include activation settings for legacy packages."""
 
 import base64
 import hashlib
@@ -63,7 +63,8 @@ def build_apk(config, state, envelope, destination):
                 ):
                     continue
                 output.writestr(entry, template.read(entry))
-            output.writestr(ASSET, envelope, compress_type=ZIP_DEFLATED)
+            if envelope is not None:
+                output.writestr(ASSET, envelope, compress_type=ZIP_DEFLATED)
         subprocess.run([config["zipalign"], "-P", "16", "-f", "4", str(unsigned), str(aligned)],
                        **process_options)
         signer = [config["java"], "-jar", config["apksigner"]]

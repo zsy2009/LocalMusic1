@@ -84,7 +84,7 @@ public final class PlaybackService extends MediaSessionService {
 
     @Override public void onCreate() {
         super.onCreate();
-        transport = new PlaybackTransport(getApplicationContext(), (uri, quality) -> main.post(() -> {
+        transport = new PlaybackTransport((uri, quality) -> main.post(() -> {
             if (session != null && !accessToken.isEmpty() && QUALITIES.contains(quality)) {
                 observedQualities.put(uri, quality);
                 updateQuality();
@@ -115,7 +115,7 @@ public final class PlaybackService extends MediaSessionService {
                         .setLoadErrorHandlingPolicy(new DefaultLoadErrorHandlingPolicy(6) {
                             @Override public long getRetryDelayMsFor(LoadErrorInfo failure) {
                                 int status = httpStatus(failure.exception);
-                                if (status == 401 || status == 403 || isTerminalConnectionError(failure.exception)) {
+                                if (status == 401 || status == 403 || PlaybackTransport.isTerminalFailure(failure.exception)) {
                                     return C.TIME_UNSET;
                                 }
                                 String quality = failure.loadEventInfo.dataSpec.uri.getQueryParameter("quality");
@@ -178,7 +178,7 @@ public final class PlaybackService extends MediaSessionService {
                     player.prepare();
                 } else if (player.getPlayWhenReady() && canRetry(error)) {
                     main.removeCallbacks(resumeStream);
-                    main.postDelayed(resumeStream, MusicCloudProxy.retryDelay(recoveryAttempts));
+                    main.postDelayed(resumeStream, PlaybackTransport.retryDelay(recoveryAttempts));
                     recoveryAttempts = Math.min(4, recoveryAttempts + 1);
                 }
             }
@@ -332,14 +332,11 @@ public final class PlaybackService extends MediaSessionService {
         return 0;
     }
 
-    private static boolean isTerminalConnectionError(Throwable error) {
-        return MusicCloudProxy.isCertificateError(error) || MusicCloudProxy.isAuthorizationError(error);
-    }
-
     static boolean canRetry(PlaybackException error) {
-        if (error == null || isTerminalConnectionError(error)) return false;
+        if (error == null || PlaybackTransport.isTerminalFailure(error)) return false;
         int status = httpStatus(error);
-        return status >= 500 || error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+        if (status != 0) return status == 408 || status == 429 || status >= 500;
+        return error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
                 || error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
                 || error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED;
     }

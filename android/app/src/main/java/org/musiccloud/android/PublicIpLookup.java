@@ -24,7 +24,7 @@ final class PublicIpLookup {
     private static final String IPIFY = "https://api64.ipify.org?format=json";
     private static final int MAX_RESPONSE_BYTES = 8192;
 
-    // The native client follows the phone's network, independently of the WebView tunnel.
+    // These requests use the phone's connection to the IP providers.
     private static final OkHttpClient CLIENT = new OkHttpClient.Builder()
             .protocols(Collections.singletonList(Protocol.HTTP_1_1))
             .callTimeout(3, TimeUnit.SECONDS)

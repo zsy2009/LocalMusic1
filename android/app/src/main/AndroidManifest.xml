@@ -9,7 +9,6 @@
         android:allowBackup="false"
         android:icon="@mipmap/musiccloud_icon"
         android:label="MusicCloud"
-        android:networkSecurityConfig="@xml/network_security"
         android:theme="@style/MusicCloudTheme"
         android:usesCleartextTraffic="false">
         <service

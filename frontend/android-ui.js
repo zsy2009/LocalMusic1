@@ -766,6 +766,7 @@
     });
 
     document.querySelectorAll('[data-native-settings]').forEach(button => {
+        if (isAndroidDirect) return;
         button.hidden = false;
         button.addEventListener('click', () => { window.location.href = '/.musiccloud/settings'; });
     });
