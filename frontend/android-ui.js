@@ -13,6 +13,7 @@
         folderCount: ['{count} 个文件夹', '{count} 個資料夾', '{count} folders', '{count} フォルダ', '폴더 {count}개'],
         playlistCount: ['{count} 个歌单', '{count} 個歌單', '{count} playlists', '{count} リスト', '재생목록 {count}개'],
         search: ['搜索歌曲或歌手', '搜尋歌曲或歌手', 'Search songs or artists', '曲やアーティストを検索', '곡 또는 아티스트 검색'],
+        locate: ['定位', '定位', 'Locate', '曲へ移動', '곡 찾기'],
         results: ['搜索结果', '搜尋結果', 'Search results', '検索結果', '검색 결과'],
         emptyLibrary: ['曲库中还没有歌曲', '曲庫中還沒有歌曲', 'There are no songs in your library', 'ライブラリに曲がありません', '라이브러리에 곡이 없습니다'],
         nowPlaying: ['正在播放', '正在播放', 'Now playing', '再生中', '지금 재생 중'],
@@ -29,8 +30,19 @@
         unmute: ['取消静音', '取消靜音', 'Unmute', 'ミュートを解除', '음소거 해제'],
         downloadSong: ['下载歌曲', '下載歌曲', 'Download song', '曲をダウンロード', '곡 다운로드'],
         preferences: ['应用偏好', '應用程式偏好', 'App preferences', 'アプリの設定', '앱 환경설정'],
+        themeColor: ['主题颜色', '主題色彩', 'Theme color', 'テーマカラー', '테마 색상'],
+        themeSystem: ['跟随系统', '跟隨系統', 'Follow system', 'システムに合わせる', '시스템 색상 사용'],
+        themeSystemFallback: ['当前使用默认绿', '目前使用預設綠', 'Using default green', '既定のグリーンを使用中', '기본 녹색 사용 중'],
+        themeDefault: ['默认绿', '預設綠', 'Default green', '既定のグリーン', '기본 녹색'],
+        themePresets: ['预设配色', '預設配色', 'Preset colors', 'プリセットカラー', '기본 팔레트'],
+        themeBlue: ['海蓝', '海藍', 'Ocean', 'オーシャン', '오션 블루'],
+        themePurple: ['薰衣草', '薰衣草', 'Lavender', 'ラベンダー', '라벤더'],
+        themeRose: ['玫瑰', '玫瑰', 'Rose', 'ローズ', '로즈'],
+        themeAmber: ['琥珀', '琥珀', 'Amber', 'アンバー', '앰버'],
+        themeTeal: ['青碧', '青碧', 'Teal', 'ティール', '청록'],
+        themeCustom: ['自定义颜色', '自訂色彩', 'Custom color', 'カスタムカラー', '사용자 지정 색상'],
         motionEffects: ['界面动效', '介面動效', 'Interface effects', '画面のアニメーション', '화면 효과'],
-        motionSummary: ['页面滑动与点击涟漪', '頁面滑動與點擊漣漪', 'Slide transitions and tap ripples', '画面のスライドとタップ時の波紋', '화면 전환 및 탭 물결 효과'],
+        motionSummary: ['页面切换、按压与播放反馈', '頁面切換、按壓與播放回饋', 'Page transitions, press and playback feedback', '画面切り替え、押下、再生時の効果', '화면 전환, 누르기 및 재생 피드백'],
         motionReduced: ['系统已限制动态效果', '系統已限制動態效果', 'Limited by system motion settings', 'システム設定で動きが制限されています', '시스템에서 동작을 줄이도록 설정됨'],
         connectionSettings: ['服务器连接', '伺服器連線', 'Server connection', 'サーバー接続', '서버 연결'],
         support: ['帮助与反馈', '說明與意見回饋', 'Help and feedback', 'ヘルプとフィードバック', '도움말 및 의견'],
@@ -39,9 +51,6 @@
         androidActivation: ['安卓开通', 'Android 開通', 'Android activation', 'Android の有効化', 'Android 활성화'],
         account: ['账号设置', '帳號設定', 'Account settings', 'アカウント設定', '계정 설정'],
         back: ['返回', '返回', 'Back', '戻る', '뒤로'],
-        signIn: ['登录账号', '登入帳號', 'Sign in', 'ログイン', '로그인'],
-        showPassword: ['显示密码', '顯示密碼', 'Show password', 'パスワードを表示', '비밀번호 표시'],
-        hidePassword: ['隐藏密码', '隱藏密碼', 'Hide password', 'パスワードを非表示', '비밀번호 숨기기'],
         removeLike: ['取消收藏', '取消收藏', 'Remove from favorites', 'お気に入りから削除', '즐겨찾기 삭제'],
         saveFailed: ['保存文件失败', '儲存檔案失敗', 'Could not save the file', 'ファイルを保存できませんでした', '파일을 저장하지 못했습니다'],
         saveBusy: ['请先完成正在保存的文件', '請先完成正在儲存的檔案', 'Finish saving the current file first', '現在のファイルの保存を完了してください', '현재 파일 저장을 먼저 완료하세요'],
@@ -66,6 +75,9 @@
     const shell = element('android-shell');
     const library = element('mc-library');
     const settings = element('mc-settings');
+    const cacheSection = element('cover-cache');
+    cacheSection.classList.add('mc-preference-group');
+    element('mc-app-settings').parentElement.after(cacheSection);
     const player = element('mc-player');
     const playerContent = element('mc-player-content');
     const songDetails = element('mc-song-details');
@@ -77,11 +89,21 @@
     const mini = element('mc-mini-player');
     const quality = element('sel-quality-mobile');
     const qualityPreference = element('mc-quality-preference');
+    const theme = window.musicCloudTheme;
+    const themeSetting = element('mc-theme-setting');
+    const themeDialog = element('mc-theme-dialog');
+    const customColor = element('mc-theme-custom');
+    const defaultThemeSwatch = '#2b6547';
+    const themePresets = new Map([
+        ['#416fca', 'themeBlue'], ['#8866c6', 'themePurple'], ['#bd586e', 'themeRose'],
+        ['#be833c', 'themeAmber'], ['#388e88', 'themeTeal'],
+    ]);
     const motionToggle = element('mc-motion-toggle');
     const motionKey = 'musiccloud_ui_effects';
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
     const activeEffects = new Set();
-    const activeSlides = new WeakMap();
+    const transitions = new WeakMap();
+    const ripples = new WeakMap();
     let motionRequested = localStorage.getItem(motionKey) === '1';
     let nativeReducedMotion = false;
     const mobileLyrics = element('mobile-lyrics-container');
@@ -97,6 +119,7 @@
     let modalFocus = null;
 
     element('mc-library').append(element('center-panel'));
+    coverCache.observeList(centerList);
     element('mc-search').insertBefore(searchInput, element('mc-clear-search'));
     searchInput.setAttribute('inputmode', 'search');
     searchInput.setAttribute('enterkeyhint', 'search');
@@ -108,6 +131,63 @@
     element('mobile-lyrics-list').removeAttribute('style');
     audioPlayer.controls = false;
     qualityPreference.addEventListener('change', () => setPreferredAudioQuality(qualityPreference.value));
+
+    function syncThemeControls() {
+        if (!theme) return;
+        const { choice, systemAccent } = theme;
+        const modes = { system: 'themeSystem', default: 'themeDefault' };
+        const summary = modes[choice] || themePresets.get(choice) || 'themeCustom';
+        element('mc-theme-summary').textContent = label(summary);
+        const systemDetail = element('mc-theme-system-detail');
+        systemDetail.hidden = Boolean(systemAccent);
+        systemDetail.textContent = label('themeSystemFallback');
+        element('mc-theme-system-swatch').style.setProperty('--swatch', systemAccent || defaultThemeSwatch);
+        themeDialog.querySelectorAll('[data-theme-choice]').forEach(button => {
+            button.setAttribute('aria-pressed', String(button.dataset.themeChoice === choice));
+        });
+        const modeColor = choice === 'system' ? systemAccent : defaultThemeSwatch;
+        customColor.value = choice.startsWith('#') ? choice : modeColor || defaultThemeSwatch;
+        customColor.closest('label').toggleAttribute('data-selected', summary === 'themeCustom');
+    }
+
+    function notifyTheme() {
+        native?.postMessage(JSON.stringify({ type: 'theme-color', choice: theme.choice }));
+    }
+
+    function chooseTheme(choice) {
+        if (theme.choice === choice) return;
+        theme.choose(choice);
+        notifyTheme();
+    }
+
+    if (theme) {
+        const presets = element('mc-theme-presets');
+        for (const [choice, name] of themePresets) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.dataset.themeChoice = choice;
+            const swatch = document.createElement('span');
+            swatch.className = 'mc-theme-swatch';
+            swatch.setAttribute('aria-hidden', 'true');
+            swatch.style.setProperty('--swatch', choice);
+            const text = document.createElement('span');
+            text.dataset.text = name;
+            button.append(swatch, text);
+            presets.append(button);
+        }
+        document.addEventListener('musiccloud-theme-change', syncThemeControls);
+        themeSetting.hidden = false;
+        themeSetting.addEventListener('click', () => {
+            themeDialog.showModal();
+            slideIn(themeDialog, 0, 26);
+        });
+        themeDialog.addEventListener('click', event => {
+            const button = event.target.closest('button[data-theme-choice]');
+            if (button) chooseTheme(button.dataset.themeChoice);
+        });
+        customColor.addEventListener('change', () => chooseTheme(customColor.value));
+        notifyTheme();
+    }
 
     function syncMotion({ notifyNative = false } = {}) {
         const reduced = nativeReducedMotion || reducedMotion.matches;
@@ -122,20 +202,28 @@
     }
 
     function animateEffect(target, frames, duration) {
-        const effect = target.animate(frames, { duration, easing: 'cubic-bezier(.2, 0, 0, 1)' });
+        if (!target?.animate || !document.documentElement.classList.contains('mc-motion-enabled')) return null;
+        transitions.get(target)?.cancel();
+        const effect = target.animate(frames, { duration, easing: 'cubic-bezier(.2, .72, .22, 1)' });
+        transitions.set(target, effect);
         activeEffects.add(effect);
-        const clear = () => activeEffects.delete(effect);
+        const clear = () => {
+            activeEffects.delete(effect);
+            if (transitions.get(target) === effect) transitions.delete(target);
+        };
         effect.finished.then(clear, clear);
         return effect;
     }
 
-    function slideIn(target, x, y = 0) {
-        if (!target?.animate || !document.documentElement.classList.contains('mc-motion-enabled')) return;
-        activeSlides.get(target)?.cancel();
-        activeSlides.set(target, animateEffect(target, [
-            { transform: `translate(${x}px, ${y}px)`, opacity: .85 },
-            { transform: 'translate(0, 0)', opacity: 1 },
-        ], 200));
+    function slideIn(target, x, y = 0, duration = 240) {
+        animateEffect(target, [
+            { transform: `translate3d(${x}px, ${y}px, 0)`, opacity: .72 },
+            { transform: 'translate3d(0, 0, 0)', opacity: 1 },
+        ], duration);
+    }
+
+    function pulse(target) {
+        animateEffect(target, [{ scale: .88 }, { scale: 1.04, offset: .7 }, { scale: 1 }], 185);
     }
 
     motionToggle.addEventListener('click', () => {
@@ -161,6 +249,7 @@
         const x = event.detail ? Math.max(0, Math.min(rect.width, event.clientX - rect.left)) : rect.width / 2;
         const y = event.detail ? Math.max(0, Math.min(rect.height, event.clientY - rect.top)) : rect.height / 2;
         const radius = Math.hypot(Math.max(x, rect.width - x), Math.max(y, rect.height - y));
+        ripples.get(host)?.cancel();
         const layer = document.createElement('span');
         layer.className = 'mc-ripple';
         layer.setAttribute('aria-hidden', 'true');
@@ -172,14 +261,18 @@
         layer.append(circle);
         host.append(layer);
         const ripple = animateEffect(circle, [
-            { transform: 'scale(.08)', opacity: .20 },
+            { transform: 'scale(.08)', opacity: .14 },
+            { transform: 'scale(.52)', opacity: .21, offset: .26 },
             { transform: 'scale(1)', opacity: 0 },
-        ], 340);
+        ], 380);
+        ripples.set(host, ripple);
         const remove = () => {
             layer.remove();
+            if (ripples.get(host) === ripple) ripples.delete(host);
             if (!host.querySelector(':scope > .mc-ripple')) host.classList.remove('mc-ripple-host');
         };
-        ripple.finished.then(remove, remove);
+        if (ripple) ripple.finished.then(remove, remove);
+        else remove();
     }, true);
 
     function syncAudioQuality() {
@@ -197,17 +290,19 @@
         library.hidden = page === 'mine';
         settings.hidden = page !== 'mine';
         document.querySelectorAll('#mc-navigation button').forEach(button => {
-            if (button.dataset.page === page) button.setAttribute('aria-current', 'page');
-            else button.removeAttribute('aria-current');
+            if (button.dataset.page === page) {
+                button.setAttribute('aria-current', 'page');
+                pulse(button.querySelector('.mc-nav-icon'));
+            } else button.removeAttribute('aria-current');
         });
     }
 
-    function renderContext(context) {
+    function renderContext(context, focusSongId) {
         if (context.type === 'playlist') return renderPlaylist(context.value);
-        renderDirectory(context.type === 'folder' ? context.value : 'root');
+        renderDirectory(context.type === 'folder' ? context.value : 'root', focusSongId);
     }
 
-    function openPage(page) {
+    function openPage(page, focusSongId) {
         if (page === 'mine') getIpInfo();
         const previous = shell.dataset.page;
         if (page === previous) return;
@@ -224,12 +319,12 @@
                 if (previousLibrary.filter) {
                     currentViewContext = previousLibrary.context;
                     searchInput.value = previousLibrary.filter.type === 'search' ? previousLibrary.filter.input : '';
-                    filterAndRenderList(previousLibrary.filter.type, previousLibrary.filter.keyword);
-                } else renderContext(previousLibrary.context);
-            } else renderDirectory('root');
+                    filterAndRenderList(previousLibrary.filter.type, previousLibrary.filter.keyword, focusSongId);
+                } else renderContext(previousLibrary.context, focusSongId);
+            } else renderDirectory('root', focusSongId);
         }
         const pages = ['library', 'favorites', 'mine'];
-        slideIn(page === 'mine' ? settings : library, pages.indexOf(page) > pages.indexOf(previous) ? 18 : -18);
+        slideIn(page === 'mine' ? settings : library, pages.indexOf(page) > pages.indexOf(previous) ? 22 : -22);
     }
 
     function syncLibraryHeader() {
@@ -240,6 +335,7 @@
             : favorites ? label('liked') : root ? label('library') : (value?.Name ?? value);
         element('mc-library-title').textContent = title;
         element('mc-library-back').hidden = favorites || (root && !filter);
+        element('mc-locate-current').hidden = favorites;
         element('mc-search').hidden = favorites;
         element('mc-clear-search').hidden = !searchInput.value;
         element('mc-library-filters').hidden = !root || Boolean(filter);
@@ -315,7 +411,7 @@
         img.alt = '';
         img.loading = 'lazy';
         art.append(img);
-        setImage(img, path);
+        coverCache.setImage(img, path);
         return art;
     }
 
@@ -354,9 +450,18 @@
     }
 
     function updateCover(songId, path) {
-        if (songId === currentSongId) renderedCovers.forEach(img => setImage(img, path));
+        if (songId === currentSongId) renderedCovers.forEach(img => coverCache.setImage(img, path));
         const rowCover = centerList.querySelector(`.song-item[data-songid="${songId}"] .mc-art img`);
-        if (rowCover) setImage(rowCover, path);
+        if (rowCover) coverCache.setImage(rowCover, path);
+    }
+
+    function refreshCoverRows(latest) {
+        const playing = latest.get(Number(currentSongId));
+        if (playing) renderedCovers.forEach(img => coverCache.setImage(img, playing.CoverPath));
+        for (const row of centerList.querySelectorAll('.song-item[data-songid]')) {
+            const song = latest.get(Number(row.dataset.songid));
+            if (song) coverCache.setImage(row.querySelector('.mc-art img'), song.CoverPath);
+        }
     }
 
     function showPlayer(show) {
@@ -382,6 +487,7 @@
         element('mc-show-lyrics').setAttribute('aria-pressed', String(show));
         player.classList.toggle('mc-lyrics-on', show);
         syncTime();
+        if (!player.hidden) slideIn(show ? lyricsSlot : playerContent, 0, show ? 16 : -12);
         if (show) {
             resumeLyricFollow();
             requestAnimationFrame(() => updateLyricScroll(false));
@@ -443,6 +549,7 @@
         if (song.Album) addTag('album', song.Album);
         mini.hidden = false;
         syncPlayback();
+        slideIn(player.hidden ? element('mc-mini-title') : songDetails, 0, 6, 180);
     }
 
     function durationLabel(seconds) {
@@ -454,9 +561,14 @@
 
     function syncPlayback() {
         const paused = audioPlayer.paused;
+        const iconName = paused ? 'play_arrow' : 'pause';
+        element('mc-locate-current').disabled = !currentSongId;
         for (const id of ['mc-main-play', 'mc-mini-play']) {
             const button = element(id);
-            button.dataset.icon = paused ? 'play_arrow' : 'pause';
+            if (button.dataset.icon !== iconName) {
+                button.dataset.icon = iconName;
+                pulse(button);
+            }
             button.setAttribute('aria-label', label(paused ? 'play' : 'pause'));
         }
         const mode = element('mc-mode');
@@ -517,7 +629,14 @@
         slideIn(actions, 0, 24);
     }
 
-    actions.addEventListener('click', event => { if (event.target === actions) actions.close(); });
+    for (const sheet of [actions, themeDialog]) {
+        sheet.addEventListener('click', event => {
+            if (event.target !== sheet) return;
+            const bounds = sheet.getBoundingClientRect();
+            if (event.clientX < bounds.left || event.clientX >= bounds.right ||
+                    event.clientY < bounds.top || event.clientY >= bounds.bottom) sheet.close();
+        });
+    }
     actions.addEventListener('close', () => { if (!activeModal) dialogFocus?.focus(); });
     element('mc-player-more').addEventListener('click', () => {
         const qualityOptions = quality.cloneNode(true);
@@ -538,7 +657,7 @@
             ['graphic_eq', isVisualizerEnabled ? 'visualizerOnTitle' : 'visualizerOffTitle', () => visualizerToggleBtn.click()],
             ['search', 'locateCurrent', () => {
                 showPlayer(false);
-                openPage('library');
+                openPage('library', currentSongId);
                 element('locate-current-btn').click();
             }],
             ['download', 'downloadSong', downloadCurrentSong],
@@ -645,42 +764,6 @@
         settings.querySelector('[data-action="nav-sync-library"] [data-text]').textContent =
             element('nav-sync-library').textContent.replace(/^[\p{Extended_Pictographic}\uFE0F]+\s*/u, '');
     });
-
-    const loginCard = element('login-form');
-    const heading = loginCard.querySelector('h1');
-    const loginBrand = document.createElement('div');
-    loginBrand.className = 'mc-wordmark';
-    const badge = icon('music_note');
-    badge.classList.add('mc-brand');
-    loginBrand.append(badge, 'MusicCloud');
-    heading.before(loginBrand);
-    heading.dataset.text = 'signIn';
-    const loginLanguage = loginCard.querySelector('.login-lang-select-wrap');
-    loginLanguage.querySelector('span').replaceWith(icon('language'));
-    element('login-panel').prepend(loginLanguage);
-    const password = element('password');
-    const passwordRow = document.createElement('div');
-    passwordRow.className = 'mc-password';
-    password.before(passwordRow);
-    const showPassword = document.createElement('button');
-    showPassword.type = 'button';
-    showPassword.className = 'mc-icon-button';
-    showPassword.dataset.icon = 'visibility';
-    showPassword.dataset.label = 'showPassword';
-    showPassword.addEventListener('click', () => {
-        const show = password.type === 'password';
-        password.type = show ? 'text' : 'password';
-        showPassword.dataset.icon = show ? 'visibility_off' : 'visibility';
-        showPassword.dataset.label = show ? 'hidePassword' : 'showPassword';
-        showPassword.setAttribute('aria-label', label(showPassword.dataset.label));
-    });
-    passwordRow.append(password, showPassword);
-    const connectionButton = document.createElement('button');
-    connectionButton.type = 'button';
-    connectionButton.className = 'mc-text-button';
-    connectionButton.dataset.text = 'connectionSettings';
-    connectionButton.dataset.nativeSettings = '';
-    loginCard.append(connectionButton);
 
     document.querySelectorAll('[data-native-settings]').forEach(button => {
         button.hidden = false;
@@ -808,7 +891,8 @@
     }
 
     function back() {
-        if (actions.open) actions.close();
+        if (themeDialog.open) themeDialog.close();
+        else if (actions.open) actions.close();
         else if (activeModal) modalBack(activeModal);
         else if (!player.hidden) {
             if (!lyricsSlot.hidden) showLyrics(false);
@@ -821,7 +905,7 @@
     }
 
     document.addEventListener('keydown', event => {
-        if (event.key === 'Escape' && !actions.open && back()) event.preventDefault();
+        if (event.key === 'Escape' && !actions.open && !themeDialog.open && back()) event.preventDefault();
     }, true);
 
     function translate() {
@@ -829,9 +913,8 @@
         document.querySelectorAll('[data-label]').forEach(item => { item.setAttribute('aria-label', label(item.dataset.label)); });
         searchInput.placeholder = label('search');
         searchInput.setAttribute('aria-label', label('search'));
-        element('username').setAttribute('aria-label', label('username'));
-        password.setAttribute('aria-label', label('password'));
         syncLibraryHeader();
+        syncThemeControls();
         syncPlayback();
     }
 
@@ -914,7 +997,7 @@
     };
     window.addEventListener('online', window.musicCloudAndroidRefreshIp);
     window.musicCloudAndroidUI = {
-        translate, libraryRendered, libraryFailed, handleSearch, favoriteChanged, decorateSong, updateCover,
+        translate, libraryRendered, libraryFailed, handleSearch, favoriteChanged, decorateSong, updateCover, refreshCoverRows,
         songChanged, syncPlayback, syncAudioQuality, resetLyricScroll, updateLyricScroll, setModalPane, saveFile,
         libraryGroup: () => group,
         prepareSongHome(song) { group = song.Folder ? 'folders' : 'songs'; },
@@ -933,5 +1016,4 @@
     translate();
     syncProfile();
     syncPreference();
-    element('web-ui-css').disabled = true;
 })();

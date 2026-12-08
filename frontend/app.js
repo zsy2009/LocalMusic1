@@ -5,6 +5,7 @@
 
 const API_BASE = "";  // same-origin — no cross-origin prefix needed
 const isAndroidApp = document.documentElement.classList.contains("android-app");
+const isAndroidLogin = document.documentElement.classList.contains("android-login");
 const nativePlayback = window.musicCloudPlayback || null;
 
 const startupUrl = new URL(window.location.href);
@@ -27,8 +28,11 @@ if ('serviceWorker' in navigator) {
 const loginPanel  = document.getElementById("login-panel");
 const playerPanel = document.getElementById("player-panel");
 const loginError  = document.getElementById("login-error");
+const loginPassword = document.getElementById("password");
+const loginPasswordToggle = document.getElementById("login-password-toggle");
 
 const coverImg    = document.getElementById("cover-img");
+const mobileCoverImg = document.getElementById("mobile-cover-img");
 const songTitle   = document.getElementById("song-title");
 const artistList  = document.getElementById("artist-list");
 const songAlbum   = document.getElementById("song-album");
@@ -221,6 +225,7 @@ let adminUsersCache = [];
 let adminBanRecordsCache = [];
 let currentWeatherState = null;
 let weatherRenderSeq = 0;
+let weatherRequest;
 let currentIpInfoState = { status: "detecting", ip: "", city: "" };
 let ipInfoRenderSeq = 0;
 let ipInfoRequest;
@@ -287,6 +292,9 @@ const I18N = {
         "username": "用户名",
         "password": "密码",
         "login": "登 录",
+        "signIn": "登录账号",
+        "showPassword": "显示密码",
+        "hidePassword": "隐藏密码",
         "menu": "菜单",
         "avatar": "头像",
         "loadingWeather": "获取天气中...",
@@ -430,6 +438,9 @@ const I18N = {
         "username": "使用者名稱",
         "password": "密碼",
         "login": "登 入",
+        "signIn": "登入帳號",
+        "showPassword": "顯示密碼",
+        "hidePassword": "隱藏密碼",
         "menu": "菜单",
         "avatar": "Avatar",
         "loadingWeather": "正在取得天氣...",
@@ -573,6 +584,9 @@ const I18N = {
         "username": "Username",
         "password": "Password",
         "login": "Log in",
+        "signIn": "Sign in",
+        "showPassword": "Show password",
+        "hidePassword": "Hide password",
         "menu": "Menu",
         "avatar": "Avatar",
         "loadingWeather": "Loading weather...",
@@ -716,6 +730,9 @@ const I18N = {
         "username": "ユーザー名",
         "password": "パスワード",
         "login": "ログイン",
+        "signIn": "ログイン",
+        "showPassword": "パスワードを表示",
+        "hidePassword": "パスワードを非表示",
         "menu": "メニュー",
         "avatar": "Avatar",
         "loadingWeather": "天気を取得中...",
@@ -859,6 +876,9 @@ const I18N = {
         "username": "사용자 이름",
         "password": "비밀번호",
         "login": "로그인",
+        "signIn": "로그인",
+        "showPassword": "비밀번호 표시",
+        "hidePassword": "비밀번호 숨기기",
         "menu": "메뉴",
         "avatar": "Avatar",
         "loadingWeather": "날씨를 가져오는 중...",
@@ -1669,6 +1689,75 @@ const I18N_AUDIO_QUALITY = {
 };
 for (const lang of I18N_LANGS) Object.assign(I18N[lang], I18N_AUDIO_QUALITY[lang]);
 
+const I18N_COVER_CACHE = {
+    'zh-CN': {
+        coverCacheTitle: '封面缓存', coverCacheDownload: '缓存封面', coverCacheDelete: '删除封面缓存',
+        coverCacheRefresh: '刷新并重新下载', coverCachePause: '暂停下载', coverCachePausing: '正在暂停下载…',
+        coverCachePaused: '下载已暂停，还有 {count} 张待下载',
+        coverCacheEstimate: '共 {count} 张封面，预计总量 {size}', coverCacheEstimateUnknown: '共 {count} 张封面，暂无法预估体积',
+        coverCacheRetry: '重试失败封面', coverCacheResume: '继续下载封面', coverCacheProgress: '封面下载进度',
+        coverCacheCounts: '已完成 {saved} / {total} 张 · 本机缓存 {size}', coverCacheChecking: '正在读取本机缓存…',
+        coverCachePreparing: '正在统计曲库封面…', coverCacheDownloading: '正在下载封面…', coverCacheDeleting: '正在删除封面缓存…',
+        coverCacheDone: '封面缓存完成', coverCacheEmpty: '尚未缓存封面', coverCacheNoCovers: '曲库中没有可缓存的封面',
+        coverCacheFailed: '{count} 张封面下载失败，可重试', coverCacheInterrupted: '还有 {count} 张封面未下载',
+        coverCacheDeleted: '已删除封面缓存', coverCacheUnavailable: '本机存储不可用',
+        coverCacheLibraryFailed: '曲库加载失败，请重试', coverCacheOperationFailed: '封面缓存操作失败，请重试',
+    },
+    'zh-TW': {
+        coverCacheTitle: '封面快取', coverCacheDownload: '快取封面', coverCacheDelete: '刪除封面快取',
+        coverCacheRefresh: '重新整理並下載', coverCachePause: '暫停下載', coverCachePausing: '正在暫停下載…',
+        coverCachePaused: '下載已暫停，還有 {count} 張待下載',
+        coverCacheEstimate: '共 {count} 張封面，預計總量 {size}', coverCacheEstimateUnknown: '共 {count} 張封面，暫時無法預估容量',
+        coverCacheRetry: '重試下載失敗的封面', coverCacheResume: '繼續下載封面', coverCacheProgress: '封面下載進度',
+        coverCacheCounts: '已完成 {saved} / {total} 張 · 本機快取 {size}', coverCacheChecking: '正在讀取本機快取…',
+        coverCachePreparing: '正在統計曲庫封面…', coverCacheDownloading: '正在下載封面…', coverCacheDeleting: '正在刪除封面快取…',
+        coverCacheDone: '封面快取完成', coverCacheEmpty: '尚未快取封面', coverCacheNoCovers: '曲庫中沒有可快取的封面',
+        coverCacheFailed: '{count} 張封面下載失敗，可重試', coverCacheInterrupted: '還有 {count} 張封面未下載',
+        coverCacheDeleted: '已刪除封面快取', coverCacheUnavailable: '本機儲存空間無法使用',
+        coverCacheLibraryFailed: '曲庫載入失敗，請重試', coverCacheOperationFailed: '封面快取操作失敗，請重試',
+    },
+    en: {
+        coverCacheTitle: 'Cover cache', coverCacheDownload: 'Cache covers', coverCacheDelete: 'Delete cover cache',
+        coverCacheRefresh: 'Refresh and download again', coverCachePause: 'Pause downloads', coverCachePausing: 'Pausing downloads…',
+        coverCachePaused: 'Downloads paused. Covers remaining: {count}',
+        coverCacheEstimate: '{count} covers · About {size} total', coverCacheEstimateUnknown: '{count} covers · Size estimate unavailable',
+        coverCacheRetry: 'Retry failed covers', coverCacheResume: 'Resume cover downloads', coverCacheProgress: 'Cover download progress',
+        coverCacheCounts: 'Completed {saved} of {total} · {size} stored', coverCacheChecking: 'Reading the local cache…',
+        coverCachePreparing: 'Counting library covers…', coverCacheDownloading: 'Downloading covers…', coverCacheDeleting: 'Deleting cached covers…',
+        coverCacheDone: 'Cover caching complete', coverCacheEmpty: 'No covers cached yet', coverCacheNoCovers: 'There are no covers to cache',
+        coverCacheFailed: 'Failed downloads: {count}', coverCacheInterrupted: 'Covers left to download: {count}',
+        coverCacheDeleted: 'Cover cache deleted', coverCacheUnavailable: 'Local storage is unavailable',
+        coverCacheLibraryFailed: 'Could not load the library. Try again.', coverCacheOperationFailed: 'Cover cache operation failed. Try again.',
+    },
+    ja: {
+        coverCacheTitle: 'カバーのキャッシュ', coverCacheDownload: 'カバーをキャッシュ', coverCacheDelete: 'キャッシュを削除',
+        coverCacheRefresh: '更新して再ダウンロード', coverCachePause: 'ダウンロードを一時停止', coverCachePausing: 'ダウンロードを一時停止中…',
+        coverCachePaused: 'ダウンロードを一時停止しました。残り {count} 枚',
+        coverCacheEstimate: 'カバー {count} 枚 · 合計約 {size}', coverCacheEstimateUnknown: 'カバー {count} 枚 · 容量を推定できません',
+        coverCacheRetry: '失敗したカバーを再試行', coverCacheResume: 'ダウンロードを再開', coverCacheProgress: 'カバーのダウンロード進捗',
+        coverCacheCounts: '{saved} / {total} 枚完了 · 保存容量 {size}', coverCacheChecking: 'キャッシュを読み込み中…',
+        coverCachePreparing: 'ライブラリのカバーを集計中…', coverCacheDownloading: 'カバーをダウンロード中…', coverCacheDeleting: 'キャッシュを削除中…',
+        coverCacheDone: 'カバーのキャッシュが完了しました', coverCacheEmpty: 'キャッシュ済みのカバーはありません', coverCacheNoCovers: 'キャッシュできるカバーがありません',
+        coverCacheFailed: '{count} 枚のダウンロードに失敗しました', coverCacheInterrupted: '残り {count} 枚をダウンロードできます',
+        coverCacheDeleted: 'キャッシュを削除しました', coverCacheUnavailable: 'ローカルストレージを利用できません',
+        coverCacheLibraryFailed: 'ライブラリを読み込めませんでした。再試行してください。', coverCacheOperationFailed: 'キャッシュ操作に失敗しました。再試行してください。',
+    },
+    ko: {
+        coverCacheTitle: '표지 캐시', coverCacheDownload: '표지 캐시 저장', coverCacheDelete: '표지 캐시 삭제',
+        coverCacheRefresh: '새로 고침 후 다시 다운로드', coverCachePause: '다운로드 일시 중지', coverCachePausing: '다운로드 일시 중지 중…',
+        coverCachePaused: '다운로드가 일시 중지되었습니다. {count}개 남음',
+        coverCacheEstimate: '표지 {count}개 · 예상 용량 약 {size}', coverCacheEstimateUnknown: '표지 {count}개 · 예상 용량을 확인할 수 없음',
+        coverCacheRetry: '실패한 표지 다시 다운로드', coverCacheResume: '표지 다운로드 계속', coverCacheProgress: '표지 다운로드 진행률',
+        coverCacheCounts: '{total}개 중 {saved}개 완료 · {size} 저장됨', coverCacheChecking: '로컬 캐시를 읽는 중…',
+        coverCachePreparing: '라이브러리 표지를 세는 중…', coverCacheDownloading: '표지를 다운로드하는 중…', coverCacheDeleting: '표지 캐시를 삭제하는 중…',
+        coverCacheDone: '표지 캐시 저장 완료', coverCacheEmpty: '캐시된 표지가 없습니다', coverCacheNoCovers: '캐시할 표지가 없습니다',
+        coverCacheFailed: '표지 {count}개 다운로드 실패', coverCacheInterrupted: '다운로드할 표지가 {count}개 남았습니다',
+        coverCacheDeleted: '표지 캐시를 삭제했습니다', coverCacheUnavailable: '로컬 저장소를 사용할 수 없습니다',
+        coverCacheLibraryFailed: '라이브러리를 불러올 수 없습니다. 다시 시도하세요.', coverCacheOperationFailed: '표지 캐시 작업에 실패했습니다. 다시 시도하세요.',
+    },
+};
+for (const lang of I18N_LANGS) Object.assign(I18N[lang], I18N_COVER_CACHE[lang]);
+
 let currentLang = localStorage.getItem(I18N_LANG_KEY) || "zh-CN";
 if (!I18N_LANGS.includes(currentLang)) currentLang = "zh-CN";
 
@@ -1741,7 +1830,7 @@ async function renderWeatherStateForCurrentLang() {
     if (state.status === 'failed') { setWeatherDisplayText(`\u{1F4CD} ${locLabel || ''} | ${t('weatherFailed')}`); return; }
     const weatherLabel = await translateWeatherLabelForCurrentLang(state.weather || t('weatherUnknown'));
     if (seq !== weatherRenderSeq) return;
-    setWeatherDisplayHtml(`\u{1F4CD} ${locLabel} <span style="color:#1ed760;margin-left:4px;">\u26C5 ${weatherLabel} ${state.temp || '--'}</span>`);
+    setWeatherDisplayHtml(`\u{1F4CD} ${locLabel} <span style="color:#1ed760;margin-left:4px;">\u26C5 ${weatherLabel} ${state.temp ?? '--'}</span>`);
 }
 
 async function renderIpInfoStateForCurrentLang() {
@@ -1769,6 +1858,12 @@ async function renderIpInfoStateForCurrentLang() {
     if (ipLocText) ipLocText.textContent = t('detecting');
 }
 
+function updateLoginPasswordToggle() {
+    const visible = loginPassword.type === 'text';
+    loginPasswordToggle.toggleAttribute('data-password-visible', visible);
+    loginPasswordToggle.setAttribute('aria-label', t(visible ? 'hidePassword' : 'showPassword'));
+}
+
 function applyI18n() {
     document.documentElement.lang = currentLang;
     document.querySelectorAll('#lang-select, #login-lang-select').forEach(sel => {
@@ -1779,6 +1874,12 @@ function applyI18n() {
     setAttr('#username', 'placeholder', 'username');
     setAttr('#password', 'placeholder', 'password');
     setText('#login-btn', 'login');
+    if (isAndroidLogin) {
+        setText('#android-login-title', 'signIn');
+        setAttr('#username', 'aria-label', 'username');
+        setAttr('#password', 'aria-label', 'password');
+        updateLoginPasswordToggle();
+    }
     setAttr('#mobile-menu-btn', 'title', 'menu');
     setAttr('#user-avatar', 'alt', 'avatar');
     setAttr('#hover-card-avatar', 'alt', 'avatar');
@@ -1935,6 +2036,7 @@ function applyI18n() {
         locateBtn.textContent = t('locateCurrent');
         locateBtn.title = t('locateCurrentTitle');
     }
+    coverCache.translateSettings();
     window.musicCloudAndroidUI?.translate();
 }
 
@@ -1986,6 +2088,7 @@ function bindLanguageSelector() {
 document.addEventListener('DOMContentLoaded', () => {
     bindLanguageSelector();
     applyI18n();
+    coverCache.bindSettings(t, fetchCoverCatalog, refreshLibraryCovers);
 });
 
 
@@ -2051,6 +2154,8 @@ async function fetchLastPlayedSongInfo() {
 }
 
 function getSongListScroller() {
+    if (isAndroidApp) return centerList;
+
     const centerPanel = document.getElementById("center-panel");
     const centerListStyle = window.getComputedStyle(centerList);
     const centerPanelStyle = centerPanel ? window.getComputedStyle(centerPanel) : null;
@@ -2067,25 +2172,27 @@ function getSongListScroller() {
 }
 
 function scrollSongRowIntoComfortView(row, { smooth = true } = {}) {
-    if (!row) return;
+    if (!row?.isConnected) return;
 
     const scroller = getSongListScroller();
-    if (!scroller) return;
+    const viewportHeight = scroller.clientHeight;
+    const maxScroll = scroller.scrollHeight - viewportHeight;
+    if (viewportHeight <= 0 || maxScroll <= 0) return;
 
-    const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-    if (maxScroll <= 0) return;
-
+    const currentTop = scroller.scrollTop;
     const scrollerRect = scroller.getBoundingClientRect();
     const rowRect = row.getBoundingClientRect();
     const rowCenter = rowRect.top - scrollerRect.top + rowRect.height / 2;
     const targetTop = Math.min(
         maxScroll,
-        Math.max(0, scroller.scrollTop + rowCenter - scroller.clientHeight / 2)
+        Math.max(0, currentTop + rowCenter - viewportHeight / 2)
     );
 
+    const nearby = Math.abs(targetTop - currentTop) <= viewportHeight;
+    const animated = smooth && (!isAndroidApp || (nearby && document.documentElement.classList.contains('mc-motion-enabled')));
     scroller.scrollTo({
         top: targetTop,
-        behavior: smooth ? "smooth" : "auto",
+        behavior: animated ? "smooth" : "instant",
     });
 }
 
@@ -2106,19 +2213,15 @@ function updatePlayingRowHighlight(songId, { scroll = false, smooth = true } = {
 function renderSongHome(song) {
     if (!song) return;
     window.musicCloudAndroidUI?.prepareSongHome(song);
-    renderDirectory(song.Folder || "root");
+    renderDirectory(song.Folder || "root", song.SongID);
 }
 
 function flashSongRow(row) {
-    if (!row) return;
-    const originalBg = row.style.backgroundColor;
-    row.style.transition = "background-color 0.3s";
-    row.style.backgroundColor = "rgba(30, 215, 96, 0.4)";
-
-    setTimeout(() => {
-        row.style.backgroundColor = originalBg;
-        row.style.transition = "";
-    }, 800);
+    if (!row || (isAndroidApp && !document.documentElement.classList.contains('mc-motion-enabled'))) return;
+    row.animate([
+        { offset: 0, backgroundColor: isAndroidApp ? 'var(--primary-container)' : 'rgba(30, 215, 96, 0.4)' },
+        { offset: 1 },
+    ], { duration: 800, easing: "ease-out" });
 }
 
 async function restoreLastPlayedSong() {
@@ -3719,10 +3822,38 @@ plCreateConfirm.addEventListener("click", async () => {
 plSelectClose.addEventListener("click", () => closeModal(plSelectModal));
 
 /* ── Shared player init ────────────────────────────────────────── */
+const EMPTY_COVER = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+const COVER_PLACEHOLDER = "data:image/svg+xml," + encodeURIComponent(`
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+        <rect fill="#121212" width="200" height="200" rx="12"/>
+        <g transform="translate(65 35)">
+            <circle cx="35" cy="115" r="15" fill="#222"/>
+            <circle cx="85" cy="105" r="15" fill="#222"/>
+            <path d="M35 115V20L85 35V105" fill="none" stroke="#333" stroke-width="6"/>
+            <circle cx="35" cy="20" r="6" fill="#1ed760"/>
+        </g>
+    </svg>`);
+
+function updateMediaSessionCover(source) {
+    if (nativePlayback || !("mediaSession" in navigator) || !currentPlayingSong) return;
+    const song = currentPlayingSong;
+    navigator.mediaSession.metadata = new MediaMetadata({
+        title: song.Title || t("unknownSong"),
+        artist: song.Artists?.length ? song.Artists.join(", ") : t("unknownArtist"),
+        album: song.Album || t("unknownAlbum"),
+        artwork: source ? [{ src: source }] : [],
+    });
+}
+
+function setPlayerCover(path) {
+    if (isAndroidApp && nativePlayback) return;
+    const fallback = path ? COVER_PLACEHOLDER : EMPTY_COVER;
+    coverCache.setImage(coverImg, path, { fallback, onSource: updateMediaSessionCover });
+    coverCache.setImage(mobileCoverImg, path, { fallback });
+}
+
 function resetPlayerUI() {
-    // Clear to transparent spacer — onerror will swap in fallback SVG
-    coverImg.src = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
-    coverImg.classList.add("fallback-cover");
+    setPlayerCover("");
     coverImg.classList.remove("is-playing");
     songTitle.textContent = t("noSong");
     songAlbum.textContent = t("exploreLibrary");
@@ -3739,6 +3870,7 @@ async function initPlayer() {
     const playbackConnection = nativePlayback?.attach(getToken());
     await Promise.all([fetchFavorites(), fetchMyPlaylists()]);
     await loadUserProfile();
+    void initLocationAndWeather();
     await loadLibrary();
     await playbackConnection;
     const nativeSong = nativePlayback && songMap[nativePlayback.id];
@@ -3774,7 +3906,7 @@ async function initPlayer() {
 /* Login */
 async function performLogin() {
     const username = document.getElementById("username").value.trim();
-    const password = document.getElementById("password").value.trim();
+    const password = loginPassword.value.trim();
     loginError.textContent = "";
 
     if (!username || !password) return loginError.textContent = t("enterCredentials");
@@ -3798,6 +3930,13 @@ async function performLogin() {
     } catch (e) { loginError.textContent = t("networkError"); }
 }
 
+if (isAndroidLogin) {
+    loginPasswordToggle.addEventListener('click', () => {
+        loginPassword.type = loginPassword.type === 'password' ? 'text' : 'password';
+        updateLoginPasswordToggle();
+    });
+}
+
 const loginForm = document.getElementById("login-form");
 const loginBtn = document.getElementById("login-btn");
 if (loginForm) {
@@ -3810,6 +3949,36 @@ if (loginForm) {
 }
 
 /* ── Load library ──────────────────────────────────────────────── */
+async function fetchCoverCatalog() {
+    const response = await fetchPlayerData(`${API_BASE}/api/songs?cover_sizes=true`, {
+        cache: "no-store", headers: authHeaders(),
+    });
+    if (!response.ok) throw new Error(t("songListFetchFailed"));
+    const songs = await response.json();
+    if (!Array.isArray(songs)) throw new Error(t("songListFetchFailed"));
+    return songs;
+}
+
+function refreshLibraryCovers(songs) {
+    const latest = new Map(songs.map(song => [Number(song.SongID), song]));
+    const playing = currentPlayingSong;
+    const previousCover = playing?.CoverPath;
+    for (const list of [allSongsRaw, currentViewPlaylist, currentPlayingPlaylist, playing ? [playing] : []]) {
+        for (const song of list) {
+            const fresh = latest.get(Number(song.SongID));
+            if (!fresh) continue;
+            song.CoverPath = fresh.CoverPath;
+            song.DefaultCoverPath = fresh.DefaultCoverPath;
+            song.HasCustomCover = fresh.HasCustomCover;
+        }
+    }
+    window.musicCloudAndroidUI?.refreshCoverRows(latest);
+    if (playing && playing.CoverPath !== previousCover) {
+        setPlayerCover(playing.CoverPath);
+        nativePlayback?.command('artwork', { id: playing.SongID, cover: playing.CoverPath || '' });
+    }
+}
+
 async function loadLibrary() {
     try {
         const resp = await fetchPlayerData(`${API_BASE}/api/songs`, { headers: authHeaders() });
@@ -3851,14 +4020,16 @@ async function loadLibrary() {
             }
         });
         if (!window.musicCloudAndroidUI?.restoreLibraryAfterRefresh()) renderDirectory("root");
+        return true;
     } catch (e) {
         console.error("loadLibrary error:", e);
         window.musicCloudAndroidUI?.libraryFailed();
+        return false;
     }
 }
 
 /* ── Navigation & Rendering ────────────────────────────────────── */
-function renderDirectory(folderName) {
+function renderDirectory(folderName, focusSongId) {
     libraryRender++;
     const android = window.musicCloudAndroidUI;
     currentFolderContext = folderName;
@@ -3953,7 +4124,6 @@ function renderDirectory(folderName) {
             header.textContent = t("rootSongs", { count: currentViewPlaylist.length });
             centerList.appendChild(header);
         }
-        currentViewPlaylist.forEach((song, idx) => centerList.appendChild(buildSongRow(song, idx)));
     } else {
         const backBtn = document.createElement("button"); backBtn.className = "nav-back"; backBtn.textContent = t("backRoot");
         backBtn.addEventListener("click", () => renderDirectory("root")); centerNav.appendChild(backBtn);
@@ -3961,9 +4131,87 @@ function renderDirectory(folderName) {
         const songs = libraryTree.folders[folderName] || [];
         currentViewPlaylist = [...songs];
         const header = document.createElement("div"); header.className = "dir-header"; header.textContent = `📁 ${folderName} (${currentViewPlaylist.length})`; centerList.appendChild(header);
-        currentViewPlaylist.forEach((song, idx) => centerList.appendChild(buildSongRow(song, idx)));
     }
+    appendSongRows(focusSongId);
     android?.libraryRendered();
+}
+
+function appendSongRows(focusSongId) {
+    const songs = currentViewPlaylist;
+    const batchSize = 24;
+    const focusIndex = isAndroidApp && focusSongId && songs.length > batchSize * 2
+        ? songs.findIndex(song => song.SongID === focusSongId) : -1;
+
+    function buildRows(start, end) {
+        const rows = document.createDocumentFragment();
+        for (let index = start; index < end; index++) rows.appendChild(buildSongRow(songs[index], index));
+        return rows;
+    }
+
+    if (focusIndex < 0 || typeof IntersectionObserver !== "function") {
+        centerList.appendChild(buildRows(0, songs.length));
+        return;
+    }
+
+    // Keep the scroll position stable while songs outside the target area are filled in.
+    const render = libraryRender;
+    const fragment = document.createDocumentFragment();
+    const pending = new Map();
+    const first = Math.max(0, focusIndex - batchSize / 2);
+    const last = Math.min(songs.length, focusIndex + batchSize / 2 + 1);
+
+    function reserveRows(start, end) {
+        for (let index = start; index < end; index += batchSize) {
+            const stop = Math.min(index + batchSize, end);
+            const spacer = document.createElement("div");
+            spacer.className = "mc-song-spacer";
+            spacer.setAttribute("aria-hidden", "true");
+            spacer.style.setProperty("--spacer-rows", stop - index);
+            fragment.appendChild(spacer);
+            pending.set(spacer, [index, stop]);
+        }
+    }
+
+    reserveRows(0, first);
+    fragment.appendChild(buildRows(first, last));
+    reserveRows(last, songs.length);
+    centerList.appendChild(fragment);
+
+    const observer = new IntersectionObserver(entries => {
+        if (render !== libraryRender) {
+            observer.disconnect();
+            return;
+        }
+        for (const entry of entries) {
+            if (entry.isIntersecting) fillRows(entry.target);
+        }
+    }, { root: centerList, rootMargin: "144px 0px" });
+
+    function fillRows(spacer) {
+        const range = pending.get(spacer);
+        if (!range) return;
+        pending.delete(spacer);
+        observer.unobserve(spacer);
+        spacer.replaceWith(buildRows(...range));
+    }
+
+    const schedule = window.requestIdleCallback
+        ? callback => window.requestIdleCallback(callback, { timeout: 100 })
+        : callback => requestAnimationFrame(callback);
+
+    function fillNextBatch() {
+        if (render !== libraryRender) {
+            observer.disconnect();
+            return;
+        }
+        const next = pending.keys().next();
+        if (next.done) return;
+        fillRows(next.value);
+        if (pending.size) schedule(fillNextBatch);
+    }
+
+    for (const spacer of pending.keys()) observer.observe(spacer);
+    schedule(fillNextBatch);
 }
 
 function buildSongRow(song, idx) {
@@ -4056,9 +4304,6 @@ function updateSongCustomAssetState(songId, patch = {}) {
     const id = Number(songId);
     if (!id) return;
     const previousCover = songMap[id]?.CoverPath;
-    if (patch.HasCustomCover && patch.CoverPath && previousCover?.startsWith(`${patch.CoverPath}?v=`)) {
-        patch = { ...patch, CoverPath: previousCover };
-    }
     const apply = (song) => {
         if (!song || Number(song.SongID) !== id) return;
         if (Object.prototype.hasOwnProperty.call(patch, "CoverPath")) song.CoverPath = patch.CoverPath;
@@ -4071,17 +4316,7 @@ function updateSongCustomAssetState(songId, patch = {}) {
     currentPlayingPlaylist.forEach(apply);
     if (currentPlayingSong && Number(currentPlayingSong.SongID) === id) {
         apply(currentPlayingSong);
-        if (patch.CoverPath !== undefined) {
-            if (patch.CoverPath) {
-                coverImg.classList.remove("fallback-cover");
-                coverImg.src = API_BASE + patch.CoverPath;
-            } else {
-                coverImg.classList.add("fallback-cover");
-                coverImg.src = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
-            }
-            const mobileCover = document.getElementById("mobile-cover-img");
-            if (mobileCover) mobileCover.src = coverImg.src;
-        }
+        if (patch.CoverPath !== undefined) setPlayerCover(patch.CoverPath);
     }
     if (patch.CoverPath !== undefined) {
         window.musicCloudAndroidUI?.updateCover(id, patch.CoverPath);
@@ -4117,8 +4352,7 @@ async function saveCustomCover() {
         const resp = await fetch(API_BASE + "/api/custom-assets/" + currentCustomAssetSong.SongID + "/cover", { method: "POST", headers: { "Authorization": "Bearer " + getToken() }, body: formData });
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok) throw new Error(data.detail || "cover save failed");
-        const cover = `${data.cover_path}?v=${Date.now()}`;
-        updateSongCustomAssetState(currentCustomAssetSong.SongID, { CoverPath: cover, DefaultCoverPath: data.default_cover_path, HasCustomCover: true });
+        updateSongCustomAssetState(currentCustomAssetSong.SongID, { CoverPath: data.cover_path, DefaultCoverPath: data.default_cover_path, HasCustomCover: data.has_custom_cover });
         customCoverUpload.value = "";
         setCustomAssetMessage(t("customAssetsSaved"));
         showToast(t("customAssetsSaved"));
@@ -4257,7 +4491,7 @@ searchInput.addEventListener("input", (e) => {
     filterAndRenderList("search", keyword);
 });
 
-function filterAndRenderList(type, keyword) {
+function filterAndRenderList(type, keyword, focusSongId) {
     libraryRender++;
     centerNav.innerHTML = ""; centerList.innerHTML = "";
     
@@ -4283,7 +4517,7 @@ function filterAndRenderList(type, keyword) {
     if (filtered.length === 0) {
         const empty = document.createElement("div"); empty.className = "center-empty"; empty.textContent = t("noMatch"); centerList.appendChild(empty);
     } else {
-        filtered.forEach((song, idx) => centerList.appendChild(buildSongRow(song, idx)));
+        appendSongRows(focusSongId);
     }
     window.musicCloudAndroidUI?.libraryRendered({ type, keyword });
 }
@@ -4297,6 +4531,7 @@ let visualizerUsesWorker = false;
 let visualizerFramePending = false;
 let visualizerWasMobile = false;
 let visualizerLastFrameAt = 0;
+let visualizerColors = ['rgba(80, 255, 165, 0.92)', 'rgba(30, 215, 96, 0.35)'];
 const VIS_BAR_COUNT = 64;
 const VIS_HEIGHT = 120;
 const VIS_MAX_FILL = 0.82;
@@ -4393,12 +4628,22 @@ if (visualizerToggleBtn) {
     });
 }
 
+function syncVisualizerColors() {
+    const accent = getComputedStyle(document.documentElement).getPropertyValue('--primary').trim();
+    if (!/^#[0-9a-f]{6}$/i.test(accent)) return;
+    visualizerColors = [accent + 'eb', accent + '59'];
+    visualizerWorker?.postMessage({ type: 'colors', colors: visualizerColors });
+}
+
+if (isAndroidApp) document.addEventListener('musiccloud-theme-change', syncVisualizerColors);
+
 function initVisualizerRenderer() {
     if (!visCanvas) return;
+    if (isAndroidApp) syncVisualizerColors();
 
     if (window.Worker && visCanvas.transferControlToOffscreen) {
         try {
-            visualizerWorker = new Worker("visualizer-worker.js");
+            visualizerWorker = new Worker("visualizer-worker.js?v=android-theme-1");
             visualizerWorker.onmessage = (event) => {
                 if (event.data && event.data.type === "frame-done") {
                     visualizerFramePending = false;
@@ -4415,7 +4660,8 @@ function initVisualizerRenderer() {
                 barCount: VIS_BAR_COUNT,
                 height: VIS_HEIGHT,
                 maxFill: VIS_MAX_FILL,
-                minHeight: VIS_MIN_HEIGHT
+                minHeight: VIS_MIN_HEIGHT,
+                colors: visualizerColors,
             }, [offscreen]);
             visualizerUsesWorker = true;
             return;
@@ -4547,8 +4793,8 @@ function drawVisualizerOnMainThread() {
     visualizerPeak = Math.max(framePeak, visualizerPeak * 0.965, 48);
     const usableHeight = visCanvas.height * VIS_MAX_FILL;
     const gradient = visCanvasCtx.createLinearGradient(0, 0, 0, visCanvas.height);
-    gradient.addColorStop(0, "rgba(80, 255, 165, 0.92)");
-    gradient.addColorStop(1, "rgba(30, 215, 96, 0.35)");
+    gradient.addColorStop(0, visualizerColors[0]);
+    gradient.addColorStop(1, visualizerColors[1]);
     visCanvasCtx.fillStyle = gradient;
 
     for (let i = 0; i < VIS_BAR_COUNT; i++) {
@@ -4689,14 +4935,7 @@ async function playSong(song, options = {}) {
     if (save) saveLastPlayedSong(song);
     songTitle.textContent = song.Title || t("unknownSong");
 
-    if (song.CoverPath) {
-        coverImg.classList.remove("fallback-cover");
-        coverImg.src = API_BASE + song.CoverPath;
-    } else {
-        // No cover path — force the onerror fallback
-        coverImg.classList.add("fallback-cover");
-        coverImg.src = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
-    }
+    setPlayerCover(song.CoverPath);
 
     const albumName = song.Album || t("unknownAlbum");
     songAlbum.textContent = albumName;
@@ -4735,21 +4974,6 @@ async function playSong(song, options = {}) {
         updateAudioQualityControls();
     } else {
         setAudioSource(song.SongID, quality, { autoplay });
-    }
-
-    // ── Media Session metadata (lock screen / system controls) ──
-    if (!nativePlayback && "mediaSession" in navigator) {
-        const artworkUrl = song.CoverPath ? API_BASE + song.CoverPath : "";
-        const artistStr = (song.Artists && song.Artists.length) ? song.Artists.join(", ") : t("unknownArtist");
-        navigator.mediaSession.metadata = new MediaMetadata({
-            title: song.Title || t("unknownSong"),
-            artist: artistStr,
-            album: song.Album || t("unknownAlbum"),
-            artwork: [
-                { src: artworkUrl, sizes: "512x512", type: "image/jpeg" },
-                { src: artworkUrl, sizes: "512x512", type: "image/png" },
-            ],
-        });
     }
 
     if (!autoplay && !fromNative) {
@@ -4969,13 +5193,16 @@ if (syncLibraryBtn) {
     }
 
     locateBtn.addEventListener("click", async () => {
-        if (!currentPlayingSong) return;
+        const song = currentPlayingSong;
+        if (!song) return;
 
-        let activeRow = centerList.querySelector(`.song-item[data-songid="${currentPlayingSong.SongID}"]`);
+        let activeRow = centerList.querySelector(`.song-item[data-songid="${song.SongID}"]`);
         if (!activeRow) {
-            renderSongHome(currentPlayingSong);
+            renderSongHome(songMap[song.SongID] || song);
+            const view = libraryRender;
             await new Promise(resolve => requestAnimationFrame(resolve));
-            activeRow = updatePlayingRowHighlight(currentPlayingSong.SongID, { scroll: false });
+            if (view !== libraryRender || currentPlayingSong?.SongID !== song.SongID) return;
+            activeRow = updatePlayingRowHighlight(song.SongID);
         }
 
         if (activeRow) {
@@ -5332,9 +5559,12 @@ function normalizeWeatherApiTarget(location) {
 
     const isChina = country === '\u4e2d\u56fd' || country === 'CN' || countryAdcode === '100000';
     if (!isChina) {
+        const countryCode = [countryAdcode, String(location?.countryCode || '')]
+            .map(value => value.toUpperCase()).find(value => /^[A-Z]{2}$/.test(value) && value !== 'CN') || '';
         return {
             queryCity: normalizeWeatherQueryName(city || province || country || queryCity),
             adcode: '',
+            countryCode,
         };
     }
 
@@ -5346,6 +5576,7 @@ function normalizeWeatherApiTarget(location) {
         return {
             queryCity: normalizeWeatherQueryName(province || city || queryCity),
             adcode: '',
+            countryCode: provincePrefix === '81' ? 'HK' : 'MO',
         };
     }
 
@@ -5355,12 +5586,14 @@ function normalizeWeatherApiTarget(location) {
         return {
             queryCity: normalizeWeatherQueryName(city || province || queryCity),
             adcode: '',
+            countryCode: 'TW',
         };
     }
 
     return {
         queryCity,
         adcode: locationAdcode || districtAdcode || cityAdcode || provinceAdcode || '',
+        countryCode: 'CN',
     };
 }
 
@@ -5495,41 +5728,68 @@ async function translateWeatherLabelForCurrentLang(weather) {
     }
 }
 
-async function fetchWeather(queryCity, displayCity, displayDistrict, adcode) {
+async function fetchWeather(queryCity, displayCity, displayDistrict, adcode, countryCode) {
     const nativeLocLabel = [displayCity, displayDistrict].filter(Boolean).join(' ') || queryCity || adcode || t('locationLoading');
+    weatherRequest?.abort();
+    const request = new AbortController();
+    weatherRequest = request;
+    const timeout = setTimeout(() => request.abort(), 20_000);
+    currentWeatherState = { status: 'fetching' };
+    void renderWeatherStateForCurrentLang();
     try {
         const params = new URLSearchParams();
         if (adcode) params.set('adcode', adcode);
         if (queryCity) params.set('city', queryCity);
-        let wRes = await fetch(`${API_BASE}/api/weather?${params.toString()}`);
+        if (countryCode) params.set('country_code', countryCode);
+        const readWeather = () => fetch(`${API_BASE}/api/weather?${params}`, { signal: request.signal });
+        let wRes = await readWeather();
+
+        // Older Android backends report a UAPI rate limit as HTTP 502.
+        if (isAndroidApp && wRes.status === 502) {
+            const failure = await wRes.clone().json().catch(() => null);
+            if (typeof failure?.detail === 'string' && /\b429\b/.test(failure.detail)) {
+                await new Promise(resolve => setTimeout(resolve, 1000));
+                wRes = await readWeather();
+            }
+        }
 
         // District/adcode weather failures fall back to city weather.
-        if (!wRes.ok && displayDistrict && displayCity) {
-            console.log(`District weather query failed (${queryCity || adcode}); fallback to city (${displayCity})`);
-            wRes = await fetch(`${API_BASE}/api/weather?city=${encodeURIComponent(displayCity)}`);
+        if ([400, 404, 502].includes(wRes.status) && displayDistrict && displayCity && displayCity !== queryCity) {
+            params.delete('adcode');
+            params.set('city', displayCity);
+            wRes = await readWeather();
         }
 
         if (!wRes.ok) throw new Error('Weather proxy request failed');
         const wData = await wRes.json();
-        const dataObj = wData.data || wData;
+        const dataObj = wData?.data || wData;
+        if (weatherRequest !== request) return;
+        const temp = [dataObj?.temp, dataObj?.temperature, dataObj?.high].find(value => value != null && value !== '');
+        if (!dataObj || (!dataObj.weather && !dataObj.type && temp === undefined)) {
+            throw new Error('Weather data missing');
+        }
         const weather = dataObj.weather || dataObj.type || '\u672a\u77e5';
-        const temp = dataObj.temp || dataObj.temperature || dataObj.high || '--';
         currentWeatherState = { status: 'success', queryCity, displayCity, displayDistrict, adcode, nativeLocLabel, weather, temp };
         await renderWeatherStateForCurrentLang();
     } catch (e) {
+        if (weatherRequest !== request) return;
         logRegionTranslationError('weather-display', e, { queryCity, displayCity, displayDistrict, adcode, nativeLocLabel });
         currentWeatherState = { status: 'failed', queryCity, displayCity, displayDistrict, adcode, nativeLocLabel };
         await renderWeatherStateForCurrentLang();
+    } finally {
+        clearTimeout(timeout);
+        if (weatherRequest === request) weatherRequest = null;
     }
 }
 
 
 async function initLocationAndWeather() {
     if (!isAndroidApp) getIpInfo();
-    currentWeatherState = { status: 'loading' };
-    await renderWeatherStateForCurrentLang();
-
-    const rawCity = (userProfile && userProfile.City) || '\u5317\u4eac';
+    const rawCity = userProfile?.City;
+    if (!rawCity) {
+        await fetchWeather('北京', '北京', '', '110000', 'CN');
+        return;
+    }
     const nativeDistrict = (userProfile && userProfile.District) || '';
     let displayCity, displayDistrict, queryCity;
 
@@ -5556,12 +5816,13 @@ async function initLocationAndWeather() {
             district: displayDistrict,
             queryCity,
             countryAdcode: userProfile?.CountryAdcode || '',
+            countryCode: userProfile?.LocationCountryCode || '',
             provinceAdcode: userProfile?.ProvinceAdcode || '',
             cityAdcode: userProfile?.CityAdcode || '',
             districtAdcode: userProfile?.DistrictAdcode || '',
             locationAdcode: userProfile?.LocationAdcode || '',
         });
-        await fetchWeather(weatherTarget.queryCity, displayCity, displayDistrict, weatherTarget.adcode);
+        await fetchWeather(weatherTarget.queryCity, displayCity, displayDistrict, weatherTarget.adcode, weatherTarget.countryCode);
     } else {
         currentWeatherState = { status: 'unknown' };
         await renderWeatherStateForCurrentLang();
@@ -5578,7 +5839,12 @@ async function getIpInfo() {
     const timeout = setTimeout(() => request.abort(), 9000);
     try {
         const url = isAndroidApp ? '/api/android/public-ip' : `${API_BASE}/api/get-ip-info`;
-        const resp = await fetch(url, { cache: 'no-store', signal: request.signal });
+        const lookup = () => fetch(url, { cache: 'no-store', signal: request.signal });
+        let resp = await lookup();
+        if (isAndroidApp && [502, 503, 504].includes(resp.status)) {
+            await new Promise(resolve => setTimeout(resolve, 1000));
+            resp = await lookup();
+        }
         if (!resp.ok) throw new Error(`IP lookup failed (HTTP ${resp.status})`);
         const data = await resp.json();
         if (ipInfoRequest !== request) return;
@@ -5866,6 +6132,7 @@ if (confirmLocBtn) {
             district: selectedDistrict,
             queryCity: selectedDistrict || selectedCity,
             countryAdcode: payload.country_adcode,
+            countryCode: payload.location_country_code,
             provinceAdcode: payload.province_adcode,
             cityAdcode: payload.city_adcode,
             districtAdcode: payload.district_adcode,
@@ -5878,7 +6145,7 @@ if (confirmLocBtn) {
                 const err = await resp.json().catch(() => ({}));
                 console.error('Save location failed:', resp.status, err);
                 showToast(t('locationSaveFailedDetail', { detail: err.detail || resp.status }), true);
-                await fetchWeather(weatherTarget.queryCity, selectedCity, selectedDistrict, weatherTarget.adcode);
+                await fetchWeather(weatherTarget.queryCity, selectedCity, selectedDistrict, weatherTarget.adcode, weatherTarget.countryCode);
                 return;
             }
             const data = await resp.json();
@@ -5888,9 +6155,10 @@ if (confirmLocBtn) {
                 userProfile.Country = selectedCountry; userProfile.Province = selectedProvince; userProfile.City = selectedCity; userProfile.District = selectedDistrict;
                 userProfile.CountryAdcode = payload.country_adcode; userProfile.ProvinceAdcode = payload.province_adcode; userProfile.CityAdcode = payload.city_adcode;
                 userProfile.DistrictAdcode = payload.district_adcode; userProfile.LocationAdcode = payload.location_adcode;
+                userProfile.LocationCountryCode = payload.location_country_code;
             }
         } catch (e) { console.error('Save location network error:', e); showToast(t('locationSaveNetworkFailed'), true); }
-        await fetchWeather(weatherTarget.queryCity, selectedCity, selectedDistrict, weatherTarget.adcode);
+        await fetchWeather(weatherTarget.queryCity, selectedCity, selectedDistrict, weatherTarget.adcode, weatherTarget.countryCode);
     });
 }
 
@@ -5899,11 +6167,6 @@ const locModalCloseBtn = document.getElementById('loc-modal-close-btn');
 if (locModalCloseBtn) {
     locModalCloseBtn.addEventListener('click', () => closeModal(locModal));
 }
-
-// Delay 1.5 s to avoid blocking core init
-window.addEventListener('load', () => {
-    setTimeout(initLocationAndWeather, 1500);
-});
 
 // ── Mobile hamburger menu (off‑canvas drawer) ────────────────────
 (function initMobileMenu() {
@@ -5976,14 +6239,12 @@ audioQualitySelects.forEach(select => {
     const origPlaySong = playSong;
     playSong = async function(song, options = {}) {
         await origPlaySong(song, options);
-        // Mirror cover / title / artists to mobile player view
-        const mCover = document.getElementById('mobile-cover-img');
+        // Mirror title and artists to mobile player view.
         const mTitle = document.getElementById('mobile-song-title');
         const mArtists = document.getElementById('mobile-artist-list');
         const mLyrics = document.getElementById('mobile-lyrics-list');
         const deskLyrics = document.getElementById('lyrics-list');
 
-        if (mCover) mCover.src = coverImg.src;
         if (mTitle) mTitle.textContent = songTitle.textContent;
         // 重新构建移动端的专辑与歌手标签，并绑定跨视图跳转点击事件
         if (mArtists) {

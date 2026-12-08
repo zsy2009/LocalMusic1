@@ -6,6 +6,7 @@ bcrypt
 pyjwt
 python-multipart
 mutagen
+Pillow
 requests
 python-dotenv
 httpx

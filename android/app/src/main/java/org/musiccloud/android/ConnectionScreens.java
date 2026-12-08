@@ -29,6 +29,7 @@ import com.google.android.material.textfield.TextInputLayout;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.IntUnaryOperator;
 import java.util.function.Supplier;
 
 final class ConnectionScreens {
@@ -36,10 +37,12 @@ final class ConnectionScreens {
     private static final int WRAP = LinearLayout.LayoutParams.WRAP_CONTENT;
     private final Context context;
     private final BooleanSupplier motionEnabled;
+    private final IntUnaryOperator colors;
 
-    ConnectionScreens(Context context, BooleanSupplier motionEnabled) {
+    ConnectionScreens(Context context, BooleanSupplier motionEnabled, IntUnaryOperator colors) {
         this.context = context;
         this.motionEnabled = motionEnabled;
+        this.colors = colors;
     }
 
     View activation(String message, boolean connecting, boolean retry, boolean configured,
@@ -62,6 +65,8 @@ final class ConnectionScreens {
             progress.setIndeterminate(true);
             progress.setTrackThickness(dp(6));
             progress.setTrackCornerRadius(dp(3));
+            progress.setIndicatorColor(color(R.color.music_primary));
+            progress.setTrackColor(color(R.color.music_secondary_container));
             progress.setContentDescription("正在连接 MusicCloud");
             add(content, progress, 24);
             return screen.page;
@@ -135,10 +140,10 @@ final class ConnectionScreens {
         fields.setBackground(surface(R.color.music_surface_low, 24));
         fields.setPadding(dp(16), dp(16), dp(16), dp(16));
         add(content, fields, 22);
-        TextInputLayout hostField = input("服务器 IPv4 地址", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        TextInputLayout hostField = input("服务器域名或 IPv4 地址", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         TextInputEditText host = (TextInputEditText) hostField.getEditText();
         host.setText(savedHost);
-        host.setFilters(new InputFilter[]{new InputFilter.LengthFilter(15)});
+        host.setFilters(new InputFilter[]{new InputFilter.LengthFilter(253)});
         host.setImeOptions(EditorInfo.IME_ACTION_NEXT);
         if (defaults != null) hostField.setHelperText("默认 " + defaults.ipv4);
         add(fields, hostField, 0);
@@ -158,8 +163,8 @@ final class ConnectionScreens {
             String number = port.getText().toString().trim();
             hostField.setError(null);
             portField.setError(null);
-            if (!address.isEmpty() && !Activation.isIPv4(address)) {
-                hostField.setError("请输入有效的 IPv4 地址。");
+            if (!address.isEmpty() && !Activation.isRelayAddress(address)) {
+                hostField.setError("请输入有效的域名或 IPv4 地址。");
                 host.requestFocus();
                 return;
             }
@@ -229,9 +234,12 @@ final class ConnectionScreens {
         TextInputLayout field = new TextInputLayout(context, null,
                 com.google.android.material.R.attr.textInputOutlinedStyle);
         field.setHint(label);
+        field.setBoxStrokeColor(color(R.color.music_primary));
+        field.setHintTextColor(ColorStateList.valueOf(color(R.color.music_primary)));
         TextInputEditText input = new TextInputEditText(field.getContext());
         input.setId(View.generateViewId());
         input.setInputType(type);
+        input.setTextColor(color(R.color.music_on_surface));
         input.setSingleLine(true);
         input.setMinHeight(dp(56));
         input.setSaveEnabled(false);
@@ -247,7 +255,11 @@ final class ConnectionScreens {
         button.setText(label);
         button.setAllCaps(false);
         button.setMinHeight(dp(52));
-        if (filled) button.setCornerRadius(dp(26));
+        if (filled) {
+            button.setCornerRadius(dp(26));
+            button.setBackgroundTintList(ColorStateList.valueOf(color(R.color.music_primary)));
+            button.setTextColor(color(R.color.music_on_primary));
+        } else button.setTextColor(color(R.color.music_primary));
         if (!motionEnabled.getAsBoolean()) button.setRippleColor(ColorStateList.valueOf(Color.TRANSPARENT));
         return button;
     }
@@ -287,7 +299,7 @@ final class ConnectionScreens {
     }
 
     private int color(int id) {
-        return context.getColor(id);
+        return colors.applyAsInt(id);
     }
 
     private int dp(int value) {

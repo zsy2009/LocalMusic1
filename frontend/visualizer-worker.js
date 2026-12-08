@@ -7,6 +7,7 @@ let minHeight = 2;
 let peak = 72;
 let canvasWidth = 0;
 let smoothedHeights = new Array(barCount).fill(0);
+let colors = ['rgba(80, 255, 165, 0.92)', 'rgba(30, 215, 96, 0.35)'];
 
 self.onmessage = (event) => {
     const msg = event.data || {};
@@ -18,11 +19,17 @@ self.onmessage = (event) => {
         height = msg.height || height;
         maxFill = msg.maxFill || maxFill;
         minHeight = msg.minHeight || minHeight;
+        colors = msg.colors || colors;
         smoothedHeights = new Array(barCount).fill(0);
         return;
     }
 
     if (!ctx || !canvas) return;
+
+    if (msg.type === 'colors') {
+        colors = msg.colors;
+        return;
+    }
 
     if (msg.type === "clear") {
         ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -74,8 +81,8 @@ function drawFrame(msg) {
     peak = Math.max(framePeak, peak * 0.965, 48);
     const usableHeight = canvas.height * maxFill;
     const gradient = ctx.createLinearGradient(0, 0, 0, canvas.height);
-    gradient.addColorStop(0, "rgba(80, 255, 165, 0.92)");
-    gradient.addColorStop(1, "rgba(30, 215, 96, 0.35)");
+    gradient.addColorStop(0, colors[0]);
+    gradient.addColorStop(1, colors[1]);
     ctx.fillStyle = gradient;
 
     for (let i = 0; i < barCount; i++) {

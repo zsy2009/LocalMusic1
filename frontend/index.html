@@ -6,24 +6,56 @@
     <title>MusicCloud</title>
     <link rel="manifest" href="manifest.json">
     <meta name="theme-color" content="#1ed760">
-    <link id="web-ui-css" rel="stylesheet" href="style.css?v=android-panel-1">
+    <style>
+        .android-login .browser-login-only,
+        :root:not(.android-login) .android-login-only,
+        :root:not(.android-app) #login-connection-settings,
+        :root:not(.yuzusoft-domain) .site-filing { display: none !important; }
+        .site-filing { display: block; text-align: center; font-size: .75rem; color: inherit; text-underline-offset: .15em; }
+    </style>
     <script>
-        if (/\bMusicCloudAndroid\/(?:[2-9]|\d{2,})\b/.test(navigator.userAgent)) {
-            document.documentElement.classList.add('android-app');
-            const styles = document.createElement('link');
-            styles.rel = 'stylesheet';
-            styles.href = '/android-ui.css?v=6';
-            document.head.append(styles);
-        }
+        (() => {
+            const version = Number(navigator.userAgent.match(/\bMusicCloudAndroid\/([1-9]\d*)\b/)?.[1] || 0);
+            if (version) document.documentElement.classList.add('android-login');
+            if (version >= 2) document.documentElement.classList.add('android-app');
+            if (location.hostname === 'music.yuzusoft.cn') document.documentElement.classList.add('yuzusoft-domain');
+
+            function loadStylesheet(href) {
+                const stylesheet = document.createElement('link');
+                stylesheet.rel = 'stylesheet';
+                stylesheet.href = href;
+                stylesheet.setAttribute('blocking', 'render');
+                document.head.append(stylesheet);
+            }
+
+            if (version < 2) loadStylesheet('style.css?v=android-login-1');
+            if (version) loadStylesheet('/android-ui.css?v=song-locate-1');
+        })();
     </script>
+    <noscript><link rel="stylesheet" href="style.css?v=android-login-1"></noscript>
+    <script src="android-theme.js?v=1" defer></script>
 </head>
 <body>
 
     <div id="login-panel">
         <form id="login-form" class="login-card">
-            <h1>🎵 MusicCloud</h1>
+            <div class="mc-wordmark android-login-only">
+                <span class="mc-brand mc-icon" aria-hidden="true">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" focusable="false">
+                        <path d="M12,3v10.55A4,4 0,1 0,14 17V7h4V3z"/>
+                    </svg>
+                </span>MusicCloud
+            </div>
+            <h1><span class="browser-login-only">🎵 MusicCloud</span><span id="android-login-title" class="android-login-only">登录账号</span></h1>
             <label class="lang-select-wrap login-lang-select-wrap" title="Language">
-                <span>&#127760;</span>
+                <span class="browser-login-only" aria-hidden="true">&#127760;</span>
+                <span class="mc-icon android-login-only" aria-hidden="true">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" focusable="false">
+                        <circle cx="12" cy="12" r="8.5"/>
+                        <ellipse cx="12" cy="12" rx="3.7" ry="8.5"/>
+                        <path d="M4 9h16M4 15h16"/>
+                    </svg>
+                </span>
                 <select id="login-lang-select" aria-label="Language">
                     <option value="zh-CN">&#31616;&#20307;&#20013;&#25991;</option>
                     <option value="zh-TW">&#32321;&#39636;&#20013;&#25991;</option>
@@ -33,9 +65,20 @@
                 </select>
             </label>
             <input type="text" id="username" placeholder="用户名" autocomplete="username">
-            <input type="password" id="password" placeholder="密码" autocomplete="current-password">
-            <button id="login-btn" class="btn-primary">登 录</button>
+            <div class="mc-password">
+                <input type="password" id="password" placeholder="密码" autocomplete="current-password">
+                <button id="login-password-toggle" class="mc-icon-button android-login-only" type="button" aria-label="显示密码">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                        <path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"/>
+                        <circle cx="12" cy="12" r="2.6"/>
+                        <path class="login-password-slash" d="m4 4 16 16"/>
+                    </svg>
+                </button>
+            </div>
+            <button id="login-btn" class="btn-primary" type="submit">登 录</button>
             <p id="login-error" class="error-msg"></p>
+            <a id="login-connection-settings" class="mc-text-button" href="/.musiccloud/settings" data-text="connectionSettings">服务器连接</a>
+            <a class="site-filing" href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">苏ICP备2026098299号-1</a>
         </form>
     </div>
 
@@ -88,8 +131,7 @@
             <div id="left-panel" class="glass-panel">
                 <div class="menu-scrollable-area">
                     <div class="cover-container">
-                        <img id="cover-img" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="封面"
-                             onerror="this.onerror=null;this.src='data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 200 200%22%3E%3Crect fill=%22%23121212%22 width=%22200%22 height=%22200%22 rx=%2212%22/%3E%3Cg transform=%22translate(65 35)%22%3E%3Ccircle cx=%2235%22 cy=%22115%22 r=%2215%22 fill=%22%23222%22/%3E%3Ccircle cx=%2285%22 cy=%22105%22 r=%2215%22 fill=%22%23222%22/%3E%3Cline x1=%2235%22 y1=%22115%22 x2=%2235%22 y2=%2220%22 stroke=%22%23333%22 stroke-width=%226%22/%3E%3Cline x1=%2235%22 y1=%2220%22 x2=%2285%22 y2=%2235%22 stroke=%22%23333%22 stroke-width=%226%22/%3E%3Cline x1=%2285%22 y1=%2235%22 x2=%2285%22 y2=%22105%22 stroke=%22%23333%22 stroke-width=%226%22/%3E%3Ccircle cx=%2235%22 cy=%2220%22 r=%226%22 fill=%22%231ed760%22/%3E%3C/g%3E%3C/svg%3E';this.classList.add('fallback-cover');">
+                        <img id="cover-img" alt="封面">
                     </div>
                     <h2 id="song-title">未播放任何内容</h2>
                     <div id="artist-list"></div>
@@ -127,7 +169,7 @@
             <div id="view-player" class="mobile-view">
                 <div style="display:flex;flex-direction:column;align-items:center;padding:20px;height:100%;overflow-y:auto;">
                     <div class="cover-container" style="width:260px;height:260px;">
-                        <img id="mobile-cover-img" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="封面" style="width:100%;height:100%;object-fit:cover;border-radius:16px;background:#1a1a1a;">
+                        <img id="mobile-cover-img" alt="封面" style="width:100%;height:100%;object-fit:cover;border-radius:16px;background:#1a1a1a;">
                     </div>
                     <h2 id="mobile-song-title" style="margin-top:20px;color:#fff;text-align:center;">未播放任何内容</h2>
                     <div id="mobile-artist-list" style="display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:8px;"></div>
@@ -199,6 +241,23 @@
             <input type="password" id="pwd-confirm" placeholder="确认新密码">
             <button id="pwd-save-btn" class="btn-primary btn-sm">修改密码</button>
             <p id="profile-msg" class="msg-text"></p>
+
+            <section id="cover-cache" aria-labelledby="cover-cache-title">
+                <h3 id="cover-cache-title">封面缓存</h3>
+                <div class="cover-cache-body">
+                    <p id="cover-cache-estimate" hidden></p>
+                    <div class="cover-cache-actions">
+                        <button id="cover-cache-download" class="btn-primary btn-sm" type="button" disabled>缓存封面</button>
+                        <button id="cover-cache-refresh" class="btn-secondary btn-sm" type="button" hidden>刷新并重新下载</button>
+                        <button id="cover-cache-pause" class="btn-secondary btn-sm" type="button" hidden>暂停下载</button>
+                        <button id="cover-cache-retry" class="btn-secondary btn-sm" type="button" hidden>重试失败封面</button>
+                        <button id="cover-cache-delete" class="btn-secondary btn-sm" type="button" hidden>删除封面缓存</button>
+                    </div>
+                    <progress id="cover-cache-progress" aria-label="封面下载进度" hidden></progress>
+                    <p id="cover-cache-counts" hidden></p>
+                    <p id="cover-cache-status" role="status"></p>
+                </div>
+            </section>
 
             <button id="profile-close-btn" class="btn-secondary">关闭</button>
         </div>
@@ -492,6 +551,7 @@
                         <button id="mc-library-back" class="mc-icon-button" type="button" data-icon="arrow_back" data-label="back" hidden></button>
                         <h1 id="mc-library-title" tabindex="-1"></h1>
                         <span id="mc-library-count"></span>
+                        <button id="mc-locate-current" type="button" data-action="locate-current-btn" data-icon="location_on" data-text="locate" data-label="locateCurrent" aria-controls="center-list" disabled></button>
                     </div>
                     <div id="mc-search" class="mc-search">
                         <span class="mc-icon" data-icon="search" aria-hidden="true"></span>
@@ -527,6 +587,11 @@
                 </section>
                 <section class="mc-preference-group" aria-labelledby="mc-app-settings">
                     <h2 id="mc-app-settings" data-text="preferences"></h2>
+                    <button id="mc-theme-setting" class="mc-pref-row" type="button" aria-haspopup="dialog" aria-controls="mc-theme-dialog" hidden>
+                        <span class="mc-theme-swatch mc-theme-current" aria-hidden="true"></span>
+                        <span><span data-text="themeColor"></span><small id="mc-theme-summary"></small></span>
+                        <span class="mc-icon mc-chevron" data-icon="arrow_forward_ios" aria-hidden="true"></span>
+                    </button>
                     <button id="mc-motion-toggle" class="mc-pref-row" type="button" role="switch" aria-checked="false" aria-labelledby="mc-motion-label" aria-describedby="mc-motion-summary">
                         <span class="mc-icon" data-icon="animation" aria-hidden="true"></span>
                         <span><span id="mc-motion-label" data-text="motionEffects"></span><small id="mc-motion-summary" data-text="motionSummary"></small></span>
@@ -617,6 +682,26 @@
                 </div>
             </div>
         </section>
+        <dialog id="mc-theme-dialog" class="mc-bottom-sheet" aria-labelledby="mc-theme-title">
+            <div class="mc-sheet-handle" aria-hidden="true"></div>
+            <h2 id="mc-theme-title" data-text="themeColor"></h2>
+            <div class="mc-theme-modes" role="group" data-label="themeColor">
+                <button class="mc-pref-row mc-theme-option" type="button" data-theme-choice="system" aria-pressed="false">
+                    <span id="mc-theme-system-swatch" class="mc-theme-swatch" aria-hidden="true"></span>
+                    <span><span data-text="themeSystem"></span><small id="mc-theme-system-detail"></small></span>
+                </button>
+                <button class="mc-pref-row mc-theme-option" type="button" data-theme-choice="default" aria-pressed="false">
+                    <span class="mc-theme-swatch mc-theme-default" aria-hidden="true"></span>
+                    <span data-text="themeDefault"></span>
+                </button>
+            </div>
+            <div class="mc-theme-presets" id="mc-theme-presets" role="group" data-label="themePresets"></div>
+            <label class="mc-pref-row mc-theme-custom">
+                <input id="mc-theme-custom" type="color" value="#2b6547" data-label="themeCustom">
+                <span data-text="themeCustom"></span>
+            </label>
+            <form method="dialog"><button class="mc-text-button" type="submit" data-text="close"></button></form>
+        </dialog>
         <dialog id="mc-actions" class="mc-bottom-sheet" aria-labelledby="mc-action-title">
             <div class="mc-sheet-handle" aria-hidden="true"></div>
             <h2 id="mc-action-title"></h2>
@@ -626,8 +711,9 @@
     </template>
 
     <script src="native-playback.js?v=1" defer></script>
-    <script src="app.js?v=public-ip-1" defer></script>
+    <script src="cover-cache.js?v=2" defer></script>
+    <script src="app.js?v=song-locate-1-ip-weather-2" defer></script>
     <script src="android-admin.js?v=android-material-1" defer></script>
-    <script src="android-ui.js?v=8" defer></script>
+    <script src="android-ui.js?v=song-locate-1" defer></script>
 </body>
 </html>

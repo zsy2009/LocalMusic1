@@ -5,7 +5,7 @@
     font-weight: 500;
 }
 
-.android-app {
+.android-app, .android-login:not(.android-app) #login-panel {
     color-scheme: light dark;
     --surface: #f7faf5;
     --on-surface: #191f1a;
@@ -28,6 +28,8 @@
     --state-layer: rgba(45, 91, 63, .10);
     --focus: 2px solid var(--primary);
     --page-inline: 20px;
+    --song-row-min-height: 66px;
+    --song-row-gap: 3px;
     font: 16px/1.5 Roboto, 'Noto Sans CJK SC', system-ui, sans-serif;
     background: var(--surface);
     color: var(--on-surface);
@@ -35,7 +37,7 @@
 }
 
 @media (prefers-color-scheme: dark) {
-    .android-app {
+    .android-app, .android-login:not(.android-app) #login-panel {
         --surface: #111813;
         --on-surface: #e1ebe1;
         --on-variant: #bfccbf;
@@ -69,6 +71,14 @@
 .android-app [hidden] { display: none !important; }
 .android-app a { color: var(--primary); }
 
+.android-app.mc-motion-enabled {
+    --press-transition: scale 165ms cubic-bezier(.2, .75, .25, 1);
+}
+.android-app.mc-motion-enabled :is(.mc-icon-button, .mc-pref-row, .mc-segments button, #mc-navigation button,
+        #mc-locate-current, .mc-theme-presets button, .song-info) { transition: var(--press-transition); }
+.android-app.mc-motion-enabled :is(.mc-icon-button, .mc-pref-row, .mc-segments button, #mc-navigation button,
+        #mc-locate-current, .mc-theme-presets button, .song-info):active:not(:disabled) { scale: .965; transition-duration: 85ms; }
+
 .android-app [data-icon]::before {
     content: attr(data-icon);
     display: inline-grid;
@@ -86,31 +96,37 @@
     direction: ltr;
 }
 
-.android-app .mc-icon, .android-app .mc-icon-button { display: inline-grid; place-items: center; position: relative; flex: none; }
-.android-app .mc-icon-button { width: 48px; height: 48px; border-radius: 50%; color: var(--on-variant); }
+.android-app .mc-icon, .android-app .mc-icon-button,
+.android-login .login-card :is(.mc-icon, .mc-icon-button) { display: inline-grid; place-items: center; position: relative; flex: none; }
+.android-app .mc-icon-button, .android-login .login-card .mc-icon-button { width: 48px; height: 48px; border-radius: 50%; color: var(--on-variant); }
 .android-app .mc-icon-button[aria-pressed="true"] { background: var(--primary-container); color: var(--on-primary-container); }
 .android-app .mc-icon-button[aria-pressed="true"]::before { font-variation-settings: 'FILL' 1; }
-.android-app .mc-brand { width: 34px; height: 34px; border-radius: 12px; background: var(--primary-container); color: var(--on-primary-container); }
+.android-app .mc-brand, .android-login .login-card .mc-brand { width: 34px; height: 34px; border-radius: 12px; background: var(--primary-container); color: var(--on-primary-container); }
 .android-app .mc-brand::before { font-variation-settings: 'FILL' 1; font-size: 23px; }
-.android-app .mc-wordmark { display: inline-flex; gap: 10px; align-items: center; font-size: 20px; font-weight: 600; letter-spacing: -.025em; }
+.android-app .mc-wordmark, .android-login .login-card .mc-wordmark { display: inline-flex; gap: 10px; align-items: center; font-size: 20px; font-weight: 600; letter-spacing: -.025em; }
 .android-app .mc-chevron { color: var(--on-variant); }
 .android-app .mc-chevron::before { font-size: 16px; }
 
 /* Entry and shared form controls */
-.android-app #login-panel { height: 100%; overflow: auto; display: grid; align-items: center; padding: 70px 22px 32px; position: relative; }
-.android-app .login-card { width: min(100%, 440px); margin: auto; padding: 28px; display: grid; gap: 14px; background: var(--container-low); border-radius: 32px; }
-.android-app .login-card .mc-wordmark { margin-bottom: 4px; }
-.android-app .login-card .mc-brand { width: 44px; height: 44px; border-radius: 16px; }
-.android-app .login-card h1 { font-size: 32px; font-weight: 500; letter-spacing: -.03em; margin-bottom: 12px; }
-.android-app .login-lang-select-wrap { position: absolute; inset: 10px 14px auto auto; }
-.android-app .login-lang-select-wrap, .android-app .mc-password { display: flex; align-items: center; }
-.android-app .login-lang-select-wrap .mc-icon { margin-right: 4px; }
-.android-app .mc-password { position: relative; }
-.android-app .mc-password input { padding-inline-end: 50px; }
-.android-app .mc-password button { position: absolute; inset-inline-end: 4px; }
+.android-login #login-panel { height: 100vh; height: 100dvh; overflow: auto; display: grid; align-items: center; padding: 70px 22px 32px; position: relative; }
+.android-login .login-card { width: min(100%, 440px); margin: auto; padding: 28px; display: grid; gap: 14px; background: var(--container-low); border-radius: 32px; }
+.android-login .login-card .mc-wordmark { margin-bottom: 4px; }
+.android-login .login-card .mc-brand { width: 44px; height: 44px; border-radius: 16px; }
+.android-login .login-card h1 { font-size: 32px; font-weight: 500; letter-spacing: -.03em; margin-bottom: 12px; }
+.android-login .login-lang-select-wrap { position: absolute; inset: 10px 14px auto auto; margin: 0; padding: 0; border: 0; background: transparent; color: var(--on-variant); }
+.android-login :is(.login-lang-select-wrap, .mc-password) { display: flex; align-items: center; }
+.android-login .login-lang-select-wrap .mc-icon { margin-right: 4px; }
+.android-login .mc-password { position: relative; }
+.android-login #login-form .mc-password input { padding-inline-end: 50px; }
+.android-login #login-password-toggle { position: absolute; inset-inline-end: 4px; padding: 0; border: 0; background: transparent; cursor: pointer; }
+.android-login #login-password-toggle:not([data-password-visible]) .login-password-slash { display: none; }
+.android-login #login-connection-settings { display: grid; place-items: center; text-decoration: none; }
+.android-login #login-connection-settings:focus-visible { outline: var(--focus); outline-offset: -2px; }
+.android-login .login-card :is(input, select) { color: var(--on-surface); font: inherit; }
 .android-app input:not([type="range"]):not([type="checkbox"]):not([type="file"]),
 .android-app textarea,
-.android-app select {
+.android-app select,
+.android-login .login-card :is(input, select) {
     width: 100%;
     min-width: 0;
     min-height: 50px;
@@ -120,8 +136,10 @@
     background: var(--surface);
     outline: none;
 }
-.android-app input::placeholder, .android-app textarea::placeholder { color: var(--on-variant); opacity: 1; }
-.android-app input:not([type="range"]):focus, .android-app select:focus, .android-app textarea:focus { border-color: var(--primary); box-shadow: inset 0 0 0 1px var(--primary); }
+.android-app input::placeholder, .android-app textarea::placeholder,
+.android-login .login-card input::placeholder { color: var(--on-variant); opacity: 1; }
+.android-app input:not([type="range"]):focus, .android-app select:focus, .android-app textarea:focus,
+.android-login .login-card :is(input, select):focus { border-color: var(--primary); box-shadow: inset 0 0 0 1px var(--primary); }
 .android-app textarea { resize: vertical; }
 .android-app input[type="checkbox"], .android-app input[type="range"] { accent-color: var(--primary); }
 .android-app input[type="file"] { max-width: 100%; min-height: 48px; color: var(--on-variant); white-space: normal; }
@@ -129,15 +147,18 @@
     min-height: 44px; margin: 0 10px 0 0; padding: 4px 14px; border: 0; border-radius: 22px;
     color: var(--on-secondary-container); background: var(--secondary-container); font: inherit; font-size: 14px;
 }
-.android-app .btn-primary, .android-app .btn-secondary, .android-app .mc-text-button, .android-app .lyrics-contact-ticket-btn {
+.android-app .btn-primary, .android-app .btn-secondary, .android-app .mc-text-button, .android-app .lyrics-contact-ticket-btn,
+.android-login .login-card #login-btn {
     min-height: 48px; padding: 10px 20px; border: 1px solid transparent; border-radius: 26px;
     line-height: 1.35; font-size: 14px; font-weight: 600; text-align: center;
 }
 .android-app .btn-primary { background: var(--primary); color: var(--on-primary); }
-.android-app #login-btn { min-height: 56px; }
+.android-login .login-card #login-btn { min-height: 56px; background: var(--primary); color: var(--on-primary); }
 .android-app .btn-secondary { background: var(--secondary-container); color: var(--on-secondary-container); }
 .android-app .mc-text-button, .android-app .lyrics-contact-ticket-btn { color: var(--primary); }
 .android-app .error-msg, .android-app .error, .android-app .danger-btn { color: var(--error); white-space: pre-line; }
+.android-login .login-card .error-msg { color: var(--error); font-size: inherit; text-align: start; min-height: 0; }
+.android-login .login-card .error-msg:empty { display: none; }
 .android-app .error-msg:empty, .android-app .msg-text:empty, .android-app #android-admin-status:empty { display: none; }
 
 /* App scaffold, library and navigation */
@@ -157,6 +178,13 @@
 .android-app .mc-page-heading h1 { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .android-app #mc-library-back { margin-inline-start: -10px; }
 .android-app #mc-library-count { margin-inline-start: auto; color: var(--on-variant); font-size: 12px; white-space: nowrap; }
+.android-app #mc-locate-current {
+    display: inline-flex; flex: none; align-items: center; justify-content: center; gap: 4px;
+    min-width: 48px; min-height: 48px; padding-inline: 10px; border-radius: 24px;
+    background: var(--secondary-container); color: var(--on-secondary-container);
+    font-size: .8125rem; font-weight: 600; white-space: nowrap;
+}
+.android-app #mc-locate-current::before { font-size: 20px; }
 .android-app .mc-search { min-width: 0; display: flex; align-items: center; padding-inline: 16px 4px; gap: 10px; background: var(--container-high); border-radius: 28px; color: var(--on-variant); }
 .android-app .mc-search:focus-within { outline: var(--focus); outline-offset: 0; }
 .android-app #search-input { flex: 1; min-height: 52px; min-width: 0; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; color: var(--on-surface); }
@@ -173,12 +201,17 @@
 .android-app .dir-header { display: none; }
 .android-app #center-list .folder-item + .dir-header:not(:last-child) { display: block; padding: 14px 12px 4px; color: var(--primary); font-size: 14px; }
 .android-app .song-item, .android-app .folder-item {
-    display: flex; align-items: center; min-width: 0; width: 100%; min-height: 66px; padding: 6px 7px 6px 10px;
-    border-radius: 8px; margin-bottom: 3px; background: var(--container-low); text-align: start;
+    display: flex; align-items: center; min-width: 0; width: 100%; min-height: var(--song-row-min-height); padding: 6px 7px 6px 10px;
+    border-radius: 8px; margin-bottom: var(--song-row-gap); background: var(--container-low); text-align: start;
 }
+.android-app .mc-song-spacer { height: calc(var(--spacer-rows) * (var(--song-row-min-height) + var(--song-row-gap))); }
 .android-app #center-list > :is(.song-item, .folder-item):first-of-type { border-start-start-radius: 20px; border-start-end-radius: 20px; }
 .android-app #center-list > :is(.song-item, .folder-item):last-child { border-end-start-radius: 20px; border-end-end-radius: 20px; }
-.android-app .song-item { gap: 10px; content-visibility: auto; contain-intrinsic-size: auto 66px; }
+.android-app .song-item {
+    gap: 10px; content-visibility: auto;
+    /* The row height includes 12px of vertical padding. */
+    contain-intrinsic-size: auto calc(var(--song-row-min-height) - 12px);
+}
 .android-app .folder-item[data-icon] { gap: 12px; padding-inline: 15px; min-height: 60px; overflow-wrap: anywhere; }
 .android-app .folder-item[data-icon="add"] { color: var(--on-primary-container); background: var(--primary-container); font-weight: 600; }
 .android-app .song-item.playing { background: var(--secondary-container); color: var(--on-secondary-container); }
@@ -203,6 +236,7 @@
 .android-app #mc-navigation button[aria-current="page"] { color: var(--on-surface); }
 .android-app #mc-navigation button[aria-current="page"] .mc-nav-icon { background: var(--primary-container); color: var(--on-primary-container); }
 .android-app #mc-navigation button[aria-current="page"] .mc-nav-icon::before { font-variation-settings: 'FILL' 1; }
+.android-app.mc-motion-enabled #mc-navigation .mc-nav-icon { transition: background-color 175ms, color 175ms; }
 .android-app #mc-mini-player { grid-row: 3; position: relative; display: flex; align-items: center; min-height: 64px; min-width: 0; margin: 4px 10px 5px; padding: 3px 4px; overflow: hidden; border-radius: 20px; color: var(--on-secondary-container); background: var(--secondary-container); }
 .android-app .mc-mini-progress { position: absolute; inset: 0 auto auto 0; width: var(--progress, 0%); height: 3px; background: var(--primary); }
 .android-app #mc-expand-player { align-self: stretch; flex: 1; min-width: 0; display: flex; align-items: center; padding: 4px 5px; gap: 10px; text-align: start; border-radius: 14px; }
@@ -237,6 +271,7 @@
 .android-app #mc-main-play { width: clamp(60px, 21vw, 92px); height: 64px; border-radius: 26px; background: var(--primary); color: var(--on-primary); }
 .android-app #mc-main-play[data-icon="pause"] { border-radius: 18px; }
 .android-app #mc-main-play::before { font-size: 36px; font-variation-settings: 'FILL' 1; }
+.android-app.mc-motion-enabled #mc-main-play { transition: var(--press-transition), border-radius 200ms ease-out; }
 .android-app #mc-player.mc-lyrics-on .mc-top-bar { min-height: 76px; justify-content: flex-start; gap: 4px; }
 .android-app .mc-lyrics-on #mc-playing-heading { display: none; }
 .android-app #mc-lyrics-track { display: flex; flex: 1; align-items: center; gap: 10px; min-width: 0; }
@@ -298,8 +333,8 @@
 .android-app .mc-pref-row + .mc-pref-row { margin-top: 3px; }
 .android-app .mc-preference-group .mc-pref-row:nth-child(2) { border-start-start-radius: 18px; border-start-end-radius: 18px; }
 .android-app .mc-preference-group .mc-pref-row:last-child { border-end-start-radius: 18px; border-end-end-radius: 18px; }
-.android-app :is(.mc-pref-row, .login-lang-select-wrap) select { width: auto; max-width: 52%; min-height: 48px; border: 0; background: transparent; color: var(--on-variant); font-size: .8125rem; padding-inline: 5px; }
-.android-app .login-lang-select-wrap select { max-width: none; }
+.android-app .mc-pref-row select, .android-login .login-lang-select-wrap select { width: auto; max-width: 52%; min-height: 48px; border: 0; background: transparent; color: var(--on-variant); font-size: .8125rem; padding-inline: 5px; }
+.android-login .login-lang-select-wrap select { max-width: none; }
 .android-app .mc-quality-row { display: grid; grid-template-columns: 24px minmax(0, 1fr); row-gap: 5px; padding-block: 9px; }
 .android-app .mc-quality-row select { grid-column: 2; width: 100%; max-width: none; padding-inline: 10px; border-radius: 12px; background: var(--surface); }
 .android-app #mc-active-quality { line-height: 1.35; }
@@ -313,6 +348,11 @@
 .android-app .mc-ripple { position: absolute; inset: 0; z-index: 1; overflow: hidden; border-radius: inherit; pointer-events: none; }
 .android-app .mc-ripple > span { position: absolute; border-radius: 50%; background: currentColor; opacity: 0; }
 .android-app .mc-pref-note { color: var(--on-variant); font-size: .75rem; padding: 3px 12px; }
+.android-app #cover-cache-title { color: var(--primary); font-size: .875rem; font-weight: 650; padding: 0 7px 6px; }
+.android-app .cover-cache-body { display: grid; gap: 8px; padding: 12px; border-radius: 18px; background: var(--container-low); }
+.android-app .cover-cache-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.android-app #cover-cache-progress { width: 100%; height: 8px; accent-color: var(--primary); }
+.android-app :is(#cover-cache-counts, #cover-cache-status, #cover-cache-estimate) { color: var(--on-variant); font-size: .8125rem; }
 .android-app .mc-logout { color: var(--error); margin-block-start: 14px; }
 
 /* Dialogs, pages and document actions */
@@ -337,10 +377,34 @@
 .android-app #ticket-close-btn, .android-app #announcement-close-btn, .android-app #android-modal .modal-card > .admin-section-header:empty { display: none; }
 .android-app .mc-bottom-sheet { position: fixed; inset: auto 0 0; margin: 0 auto; }
 .android-app .mc-bottom-sheet::backdrop { background: rgb(0 0 0 / 43%); }
+.android-app.mc-motion-enabled .mc-bottom-sheet[open]::backdrop { animation: mc-sheet-scrim 215ms ease-out; }
+@keyframes mc-sheet-scrim { from { background: transparent; } }
 .android-app .mc-sheet-handle { width: 32px; height: 4px; border-radius: 4px; background: var(--outline); margin: -10px auto 12px; }
 .android-app #mc-action-list { margin-block: 13px 6px; }
 .android-app #mc-action-list .mc-pref-row { background: var(--container-high); }
 .android-app .mc-bottom-sheet form { display: flex; justify-content: flex-end; }
+.android-app .mc-theme-swatch {
+    display: inline-block; flex: none; width: 24px; height: 24px; border-radius: 50%;
+    border: 1px solid var(--outline-variant); background: var(--swatch, var(--primary));
+}
+.android-app .mc-theme-current { background: linear-gradient(135deg, var(--primary) 50%, var(--primary-container) 50%); }
+.android-app .mc-theme-default { --swatch: #2b6547; }
+.android-app .mc-theme-modes { margin-block: 12px 10px; }
+.android-app .mc-theme-option[aria-pressed="true"],
+.android-app .mc-theme-presets button[aria-pressed="true"],
+.android-app .mc-theme-custom[data-selected] { background: var(--primary-container); color: var(--on-primary-container); }
+.android-app .mc-theme-presets { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; margin-block: 0 10px; }
+.android-app .mc-theme-presets button {
+    display: grid; align-content: start; justify-items: center; gap: 5px; min-height: 66px;
+    padding: 7px 2px 5px; border-radius: 12px; background: var(--container-high);
+    color: var(--on-variant); font-size: .72rem; line-height: 1.2; overflow-wrap: anywhere;
+}
+.android-app .mc-theme-presets button[aria-pressed="true"] .mc-theme-swatch { outline: 2px solid var(--primary); outline-offset: 2px; }
+.android-app .mc-theme-custom:focus-within { outline: var(--focus); outline-offset: -2px; }
+.android-app #mc-theme-custom { width: 34px; min-height: 36px; flex: none; padding: 2px; border: 0; background: transparent; cursor: pointer; }
+.android-app #mc-theme-custom::-webkit-color-swatch-wrapper { padding: 2px; }
+.android-app #mc-theme-custom::-webkit-color-swatch { border: 1px solid var(--outline-variant); border-radius: 50%; }
+.android-app #mc-theme-dialog > form { margin-block-start: 6px; }
 .android-app .playlist-select-item { display: block; width: 100%; min-height: 48px; padding: 12px; text-align: start; color: var(--on-surface); cursor: pointer; border-bottom: 1px solid var(--outline-variant); }
 .android-app .admin-section, .android-app .ticket-section { display: grid; gap: 9px; min-width: 0; padding: 14px; border-radius: 20px; background: var(--container-low); }
 .android-app .admin-section-header, .android-app .admin-ban-tools, .android-app .android-generate,

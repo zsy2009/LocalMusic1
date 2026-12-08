@@ -10,12 +10,17 @@ from datetime import datetime, timedelta
 from collections import defaultdict
 from contextlib import asynccontextmanager, closing
 from dataclasses import asdict
+from functools import lru_cache
+from ipaddress import IPv6Address, ip_address
 from pathlib import Path
+from stat import S_ISREG
+from threading import Lock
+from time import monotonic, sleep
 from typing import Literal
+from urllib.parse import unquote, urlsplit
 
 from dotenv import load_dotenv
 import httpx
-import requests
 from apscheduler.schedulers.background import BackgroundScheduler
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -52,6 +57,7 @@ from database import get_db_connection
 from android_activation import android_router
 from audio_quality import audio_info, available_qualities, media_tool, playback_file
 from lyrics import get_or_fetch_lyrics
+from public_proxy import PublicProxyHeaders
 from scanner import scan_and_sync
 from auth import (
     verify_password,
@@ -69,6 +75,7 @@ from amap_regions import (
     china_root_option,
     get_amap_weather,
     resolve_amap_location,
+    search_amap_regions,
     search_amap_with_context,
 )
 from geonames_regions import (
@@ -782,6 +789,9 @@ async def abuse_ip_ban_middleware(request: Request, call_next):
             pass
     return await call_next(request)
 
+android_state = os.getenv("MUSICCLOUD_ANDROID_STATE")
+app.add_middleware(PublicProxyHeaders, secret_file=Path(android_state) / "relay-token" if android_state else None)
+
 # ── Auth header extractor ──────────────────────────────────────────
 security = HTTPBearer(auto_error=False)
 
@@ -975,20 +985,29 @@ def require_root_admin(user: dict) -> None:
         raise HTTPException(status_code=403, detail="Only the admin account can delete users")
 
 
-def get_custom_cover_file(song_id: int) -> tuple[str, str] | None:
-    for ext in CUSTOM_COVER_EXTS:
-        candidate = os.path.join(CUSTOM_COVERS_DIR, f"song_{song_id}{ext}")
-        if os.path.isfile(candidate):
-            return candidate, ext
-    return None
-
-
 def get_custom_cover_path(song_id: int) -> str | None:
-    """Return global custom cover URL for a song when one exists on disk."""
-    found = get_custom_cover_file(song_id)
-    if found:
-        return f"/custom-covers/song_{song_id}{found[1]}"
+    """Return a URL that changes when a custom cover is replaced."""
+    for ext in CUSTOM_COVER_EXTS:
+        filename = f"song_{song_id}{ext}"
+        try:
+            cover = os.stat(os.path.join(CUSTOM_COVERS_DIR, filename))
+        except OSError:
+            continue
+        if S_ISREG(cover.st_mode):
+            return f"/custom-covers/{filename}?v={cover.st_mtime_ns}"
     return None
+
+
+def get_library_cover_size(cover_path: str) -> int | None:
+    directory, _, filename = unquote(urlsplit(cover_path).path).rpartition("/")
+    root = {"/covers": COVERS_DIR, "/custom-covers": CUSTOM_COVERS_DIR}.get(directory)
+    if not root or not filename or filename in (".", "..") or os.path.basename(filename) != filename:
+        return None
+    try:
+        file = os.stat(os.path.join(root, filename))
+    except OSError:
+        return None
+    return file.st_size if S_ISREG(file.st_mode) else None
 
 
 def get_custom_lyrics_path(song_id: int) -> str:
@@ -2743,14 +2762,15 @@ def get_playlist_songs(
             parts = rel.split(os.sep)
             folder = parts[0] if len(parts) > 1 else ""
 
+            custom_cover = get_custom_cover_path(sid)
             songs[sid] = {
                 "SongID": sid,
                 "Title": row.Title,
                 "Album": row.Album,
                 "Duration": row.Duration,
-                "CoverPath": get_custom_cover_path(sid) or row.CoverPath,
+                "CoverPath": custom_cover or row.CoverPath,
                 "DefaultCoverPath": row.CoverPath,
-                "HasCustomCover": bool(get_custom_cover_path(sid)),
+                "HasCustomCover": bool(custom_cover),
                 "HasCustomLyrics": get_custom_lyrics_text(sid) is not None,
                 "Bitrate": row.Bitrate,
                 "SampleRate": row.SampleRate,
@@ -2893,14 +2913,15 @@ def list_favorites(user: dict = Depends(get_current_user_full)):
             parts = rel.split(os.sep)
             folder = parts[0] if len(parts) > 1 else ""
 
+            custom_cover = get_custom_cover_path(sid)
             songs[sid] = {
                 "SongID": sid,
                 "Title": row.Title,
                 "Album": row.Album,
                 "Duration": row.Duration,
-                "CoverPath": get_custom_cover_path(sid) or row.CoverPath,
+                "CoverPath": custom_cover or row.CoverPath,
                 "DefaultCoverPath": row.CoverPath,
-                "HasCustomCover": bool(get_custom_cover_path(sid)),
+                "HasCustomCover": bool(custom_cover),
                 "HasCustomLyrics": get_custom_lyrics_text(sid) is not None,
                 "Bitrate": row.Bitrate,
                 "SampleRate": row.SampleRate,
@@ -2994,11 +3015,12 @@ def get_listening_stats(user: dict = Depends(get_current_user_full)):
     for row in rows:
         sid = row.SongID
         if sid not in song_plays:
+            custom_cover = get_custom_cover_path(sid)
             song_plays[sid] = {
                 "title": row.Title,
-                "cover": get_custom_cover_path(sid) or row.CoverPath,
+                "cover": custom_cover or row.CoverPath,
                 "default_cover": row.CoverPath,
-                "has_custom_cover": bool(get_custom_cover_path(sid)),
+                "has_custom_cover": bool(custom_cover),
                 "has_custom_lyrics": get_custom_lyrics_text(sid) is not None,
                 "play_count": row.play_count,
             }
@@ -3026,149 +3048,133 @@ def get_listening_stats(user: dict = Depends(get_current_user_full)):
 #  GET /api/weather  (proxy — hide API key from frontend)
 # ────────────────────────────────────────────────────────────────────
 
-@app.get("/api/weather")
-async def get_weather_proxy(city: str | None = None, adcode: str | None = None):
-    """Proxy weather requests. For China, prefer AMap adcode when provided."""
-    if adcode:
+UAPI_BASE_URL = "https://uapis.cn/api/v1"
+WEATHER_CACHE_SECONDS = 300
+_WEATHER_LOCKS = [Lock() for _ in range(16)]
+
+
+def _uapi_json(endpoint: str, params: dict[str, str] | None = None) -> dict:
+    headers = {"Authorization": f"Bearer {WEATHER_API_KEY}", "Accept": "application/json"}
+    url = UAPI_BASE_URL + endpoint
+    response = httpx.get(url, params=params, headers=headers, timeout=6.0)
+    if response.status_code == 429:
         try:
-            amap_data = get_amap_weather(AMAP_KEY, adcode)
-            has_weather = bool(amap_data.get("weather") or amap_data.get("temperature") or amap_data.get("temp"))
-            if has_weather or not city:
-                return {
-                    "code": 200,
-                    "source": "amap",
-                    "data": amap_data,
-                    **amap_data,
-                }
-            print(f"AMap weather empty for {adcode}; falling back to city={city}")
-        except AMapError as exc:
-            if not city:
-                raise HTTPException(status_code=502, detail=f"????????: {str(exc)}")
+            payload = response.json()
+            delay = float(response.headers.get("Retry-After", "1"))
+        except ValueError:
+            payload, delay = None, 0
+        if (
+            isinstance(payload, dict)
+            and str(payload.get("code")) == "429"
+            and "rate limit" in str(payload.get("message", "")).lower()
+            and 0 < delay <= 2
+        ):
+            sleep(delay)
+            response = httpx.get(url, params=params, headers=headers, timeout=6.0)
+    response.raise_for_status()
+    data = response.json()
+    if not isinstance(data, dict):
+        raise ValueError("Unexpected UAPI response")
+    return data
 
-    if not city:
-        raise HTTPException(status_code=400, detail="city or adcode is required")
 
+def _amap_weather_adcode(city: str, country_code: str) -> str:
+    if country_code not in ("", "CN") or not re.search(r"[\u3400-\u9fff]", city):
+        return ""
+    def normalized(name: str) -> str:
+        return re.sub(r"[市县區区省]$", "", name.strip())
+
+    matches = {
+        item["adcode"] for item in search_amap_regions(AMAP_KEY, city)
+        if re.fullmatch(r"[0-9]{6}", item.get("adcode") or "")
+        and item["adcode"][:2] not in {"71", "81", "82"}
+        and normalized(item.get("name") or "") == normalized(city)
+    }
+    return next(iter(matches)) if len(matches) == 1 else ""
+
+
+def _contains_weather(data: dict) -> bool:
+    return bool(data.get("weather") or data.get("type")) or any(
+        data.get(field) not in (None, "") for field in ("temperature", "temp", "high")
+    )
+
+
+@lru_cache(maxsize=128)
+def _weather_for_period(city: str, adcode: str, country_code: str, period: int) -> dict:
+    # The period forms part of the cache key so a successful forecast expires automatically.
+    amap_code = adcode or _amap_weather_adcode(city, country_code)
+    if amap_code:
+        try:
+            data = get_amap_weather(AMAP_KEY, amap_code)
+            if _contains_weather(data):
+                return {"code": 200, "source": "amap", "data": data, **data}
+        except AMapError:
+            pass
+
+    params = {"city": city} if city else {"adcode": adcode}
     try:
-        async with httpx.AsyncClient(timeout=10) as client:
-            resp = await client.get(
-                "https://uapis.cn/api/v1/misc/weather",
-                params={"city": city, "token": WEATHER_API_KEY},
-            )
-            resp.raise_for_status()
-            return resp.json()
+        payload = _uapi_json("/misc/weather", params)
+        data = payload.get("data", payload)
+        if isinstance(data, dict) and _contains_weather(data):
+            return payload
     except httpx.HTTPStatusError as exc:
-        raise HTTPException(status_code=502, detail=f"????????: {exc.response.status_code}")
-    except httpx.RequestError as exc:
-        raise HTTPException(status_code=502, detail=f"?????????: {str(exc)}")
+        if exc.response.status_code == 429:
+            raise HTTPException(status_code=503, detail="天气接口暂时繁忙，请稍后重试。") from None
+    except (httpx.RequestError, ValueError):
+        pass
+    raise HTTPException(status_code=502, detail="天气服务暂不可用。")
+
+
+@app.get("/api/weather")
+def get_weather_proxy(city: str | None = None, adcode: str | None = None, country_code: str | None = None):
+    """Prefer AMap for a Chinese region, and reuse a recent result for the same location."""
+    key = ((city or "").strip(), (adcode or "").strip(), (country_code or "").strip().upper())
+    if not (key[0] or key[1]):
+        raise HTTPException(status_code=400, detail="city or adcode is required")
+    with _WEATHER_LOCKS[hash(key) % len(_WEATHER_LOCKS)]:
+        return _weather_for_period(*key, int(monotonic() // WEATHER_CACHE_SECONDS))
 
 
 # ────────────────────────────────────────────────────────────────────
-#  GET /api/get-ip-info  (IP geolocation via UAPI — proxy‑aware)
+#  GET /api/get-ip-info  (proxy-aware public IP and estimated location)
 # ────────────────────────────────────────────────────────────────────
+
+
+def _public_ip(value: str) -> str:
+    try:
+        address = ip_address(value)
+    except ValueError:
+        return ""
+    if isinstance(address, IPv6Address) and address.ipv4_mapped:
+        address = address.ipv4_mapped
+    return str(address) if address.is_global and not address.is_multicast else ""
+
 
 @app.get("/api/get-ip-info")
 def get_ip_info(request: Request):
-    import ipaddress
-
-    forwarded = request.headers.get("X-Forwarded-For")
-    if forwarded:
-        client_ip = forwarded.split(",")[0].strip()
-    else:
-        client_ip = request.headers.get("X-Real-IP", request.client.host)
-
-    # 1. 检测是否为内网/隧道 IP（Tailscale、VPN、局域网等）
-    use_server_ip = False
+    forwarded = request.headers.get("X-Forwarded-For", "").split(",", 1)[0].strip()
+    client_host = request.client.host if request.client else ""
+    public_ip = _public_ip(forwarded or request.headers.get("X-Real-IP", client_host))
     try:
-        addr = ipaddress.ip_address(client_ip)
-        if addr.is_private or addr.is_loopback or addr.is_link_local:
-            use_server_ip = True
-        # Tailscale / ZeroTier 使用 CGNAT 段 100.64.0.0/10
-        elif isinstance(addr, ipaddress.IPv4Address) and addr in ipaddress.IPv4Network("100.64.0.0/10"):
-            use_server_ip = True
-        # IPv6 ULA (fc00::/7)
-        elif isinstance(addr, ipaddress.IPv6Address) and addr.is_private:
-            use_server_ip = True
-    except ValueError:
-        use_server_ip = True  # 无法解析的 IP → 直接用服务器出口
-
-    if use_server_ip:
-        print(f"[IP-INFO] 检测到隧道/内网 IP ({client_ip})，改用服务器公网出口定位")
-
-    try:
-        token = WEATHER_API_KEY
-
-        # 2. 内网/隧道/VPN → 用 myip 获取服务器公网出口
-        if use_server_ip or not client_ip:
-            url = "https://uapis.cn/api/v1/network/myip"
-        else:
-            url = f"https://uapis.cn/api/v1/network/ipv4?ip={client_ip}"
-
-        res = requests.get(url, params={"token": token}, timeout=5).json()
-
-        # 3. 核心修复：把 UAPI 的真实反馈打印到终端！
-        print(f"--- UAPI 定位接口调试 ---")
-        print(f"访客 IP: {client_ip} | 请求 URL: {url}")
-        print(f"UAPI 返回: {res}")
-        print(f"-------------------------")
-
-        # 核心修复：兼容 UAPI 的多种返回格式
-
-        # 1. 扁平结构（针对 myip 接口返回的数据）
-        if "region" in res:
-            # res["region"] 通常是 "中国 江苏 " 或 "中国 江苏 南京"
-            # 使用 split 去除多余的空格
-            region_parts = [p for p in res.get("region", "").split(" ") if p]
-
-            if len(region_parts) >= 3:
-                display_city = f"{region_parts[1]} {region_parts[2]}"
-            elif len(region_parts) == 2:
-                display_city = region_parts[1]
-            elif len(region_parts) == 1:
-                display_city = region_parts[0]
-            else:
-                display_city = "未知地区"
-
-            # 抛弃局域网 IP 伪装，直接显示真实的公网出口 IP
-            final_ip = res.get("ip", client_ip)
-            return {"ip": final_ip, "city": display_city}
-
-        # 2. 嵌套结构（针对 ipv4 等规范接口返回的数据）
-        elif res.get("code") == 200:
-            data = res.get("data", {})
-            country = data.get("country", "")
-            prov = data.get("prov", "")
-            city = data.get("city", "")
-
-            if country in ("中国", "CN"):
-                display_city = city if prov == city else f"{prov} {city}".strip()
-            else:
-                display_city = city if city else country
-
-            # 抛弃局域网 IP 伪装，直接显示真实的公网出口 IP
-            final_ip = data.get("ip", client_ip)
-            return {"ip": final_ip, "city": display_city or "未知"}
-
-        # 3. 兼容更多 UAPI 返回格式
-        elif "country" in res or "prov" in res or "city" in res:
-            # 扁平混合格式（部分 ipv4 变体）
-            parts = []
-            for k in ("country", "prov", "city"):
-                v = res.get(k, "")
-                if v and v not in parts:
-                    parts.append(v)
-            display_city = " ".join(parts).strip() or "未知"
-            final_ip = res.get("ip", client_ip)
-            return {"ip": final_ip, "city": display_city}
-
-        # 4. 彻底失败 — 打印完整响应以便排查
-        else:
-            print(f"[IP-INFO] 未识别的 UAPI 响应格式: {res}")
-            error_msg = res.get("msg", res.get("message", "接口数据格式不匹配"))
-            return {"ip": client_ip, "city": f"错误: {error_msg}"}
-
-    except Exception as e:
-        print(f"UAPI 请求崩溃: {e}")
-        return {"ip": client_ip, "city": "网络请求异常"}
+        payload = (
+            _uapi_json("/network/ipinfo", {"ip": public_ip})
+            if public_ip
+            else _uapi_json("/network/myip")
+        )
+        data = payload.get("data", payload)
+        if not isinstance(data, dict):
+            raise ValueError("Unexpected IP lookup response")
+        verified_ip = public_ip or _public_ip(str(data.get("ip") or ""))
+        if not verified_ip:
+            raise ValueError("No public IP in the lookup response")
+        region = " ".join(str(data.get("region") or "").split()).removeprefix("中国 ")
+        if not region:
+            region = " ".join(dict.fromkeys(str(data.get(key) or "") for key in ("country", "prov", "city") if data.get(key)))
+        return {"ip": verified_ip, "city": region}
+    except (httpx.HTTPError, ValueError):
+        if public_ip:
+            return {"ip": public_ip, "city": ""}
+        raise HTTPException(status_code=502, detail="公网 IP 暂时无法查询。") from None
 
 
 # ────────────────────────────────────────────────────────────────────
@@ -3358,7 +3364,7 @@ def get_regions(
 # ────────────────────────────────────────────────────────────────────
 
 @app.get("/api/songs")
-def list_songs(user: dict = Depends(get_current_user)):
+def list_songs(user: dict = Depends(get_current_user), cover_sizes: bool = False):
     """Return every song with its artist list aggregated."""
     conn = get_db_connection()
     cursor = conn.cursor()
@@ -3386,6 +3392,7 @@ def list_songs(user: dict = Depends(get_current_user)):
 
     # Aggregate artists per song in Python
     songs: dict[int, dict] = {}
+    sizes: dict[str, int | None] = {}
     for row in rows:
         sid = row.SongID
         if sid not in songs:
@@ -3397,20 +3404,26 @@ def list_songs(user: dict = Depends(get_current_user)):
             parts = rel.split(os.sep)
             folder = parts[0] if len(parts) > 1 else ""
 
+            custom_cover = get_custom_cover_path(sid)
+            cover_path = custom_cover or row.CoverPath
             songs[sid] = {
                 "SongID": sid,
                 "Title": row.Title,
                 "Album": row.Album,
                 "Duration": row.Duration,
-                "CoverPath": get_custom_cover_path(sid) or row.CoverPath,
+                "CoverPath": cover_path,
                 "DefaultCoverPath": row.CoverPath,
-                "HasCustomCover": bool(get_custom_cover_path(sid)),
+                "HasCustomCover": bool(custom_cover),
                 "HasCustomLyrics": get_custom_lyrics_text(sid) is not None,
                 "Bitrate": row.Bitrate,
                 "SampleRate": row.SampleRate,
                 "Folder": folder,
                 "Artists": [],
             }
+            if cover_sizes:
+                if cover_path and cover_path not in sizes:
+                    sizes[cover_path] = get_library_cover_size(cover_path)
+                songs[sid]["CoverSize"] = sizes.get(cover_path)
         if row.ArtistName:
             songs[sid]["Artists"].append(row.ArtistName)
 
@@ -3883,12 +3896,12 @@ async def upload_custom_cover(
     with open(file_path, "wb") as f:
         f.write(data)
 
-    cover_path = f"/custom-covers/song_{song_id}{ext}"
+    cover_path = get_custom_cover_path(song_id)
     return {
         "song_id": song_id,
-        "cover_path": cover_path,
+        "cover_path": cover_path or song["CoverPath"],
         "default_cover_path": song["CoverPath"],
-        "has_custom_cover": True,
+        "has_custom_cover": bool(cover_path),
     }
 
 

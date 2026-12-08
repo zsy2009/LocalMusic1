@@ -15,6 +15,7 @@ import java.security.GeneralSecurityException;
 import java.security.KeyStore;
 import java.util.Base64;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
@@ -26,12 +27,16 @@ import javax.crypto.spec.SecretKeySpec;
 
 final class Activation {
     static final String ASSET = "musiccloud-activation.json";
+    private static final Pattern RELAY_HOSTNAME = Pattern.compile(
+            "(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?",
+            Pattern.CASE_INSENSITIVE);
     private static final String KEY_ALIAS = "musiccloud-authorization-v1";
     private final JSONObject envelope;
     private final String identity;
     private final SharedPreferences preferences;
 
     Activation(Context context) throws IOException, JSONException {
+        JSONObject packaged;
         try (InputStream input = context.getAssets().open(ASSET)) {
             byte[] bytes = new byte[8192];
             int size = 0;
@@ -40,16 +45,24 @@ final class Activation {
                 size += count;
             }
             if (size == bytes.length) throw new IOException("Activation asset is too large");
-            envelope = new JSONObject(new String(bytes, 0, size, StandardCharsets.UTF_8));
+            packaged = new JSONObject(new String(bytes, 0, size, StandardCharsets.UTF_8));
         }
-        identity = envelope.getString("id");
-        if (envelope.getInt("version") != 1 || !UUID.fromString(identity).toString().equals(identity)) {
-            throw new JSONException("Unsupported activation asset");
-        }
+        if (packaged.getInt("version") != 1) throw new JSONException("Unsupported activation asset");
         preferences = context.getSharedPreferences("activation", Context.MODE_PRIVATE);
+        boolean updateOnly = packaged.optBoolean("update_only");
+        envelope = updateOnly ? null : packaged;
+        identity = updateOnly ? preferences.getString("id", "") : packaged.getString("id");
+        if ((!updateOnly || !identity.isEmpty()) && !UUID.fromString(identity).toString().equals(identity)) {
+            throw new JSONException("Invalid activation identity");
+        }
+    }
+
+    boolean canUnlock() {
+        return envelope != null;
     }
 
     Settings unlock(String text) throws GeneralSecurityException, JSONException {
+        if (!canUnlock()) throw new GeneralSecurityException("Update package has no activation data");
         return unlock(envelope, text);
     }
 
@@ -72,7 +85,7 @@ final class Activation {
     }
 
     Settings restore() throws GeneralSecurityException, IOException, JSONException {
-        if (!identity.equals(preferences.getString("id", null))) return null;
+        if (!hasSaved()) return null;
         KeyStore store = KeyStore.getInstance("AndroidKeyStore");
         store.load(null);
         SecretKey key = (SecretKey) store.getKey(KEY_ALIAS, null);
@@ -84,7 +97,7 @@ final class Activation {
     }
 
     boolean hasSaved() {
-        return identity.equals(preferences.getString("id", null));
+        return !identity.isEmpty() && identity.equals(preferences.getString("id", null));
     }
 
     void save(Settings settings) throws GeneralSecurityException, IOException {
@@ -141,6 +154,10 @@ final class Activation {
             if (!part.matches("0|[1-9][0-9]{0,2}") || Integer.parseInt(part) > 255) return false;
         }
         return true;
+    }
+
+    static boolean isRelayAddress(String host) {
+        return host.length() <= 253 && (isIPv4(host) || RELAY_HOSTNAME.matcher(host).matches());
     }
 
     static final class Settings {

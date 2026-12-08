@@ -2,49 +2,73 @@ package org.musiccloud.android;
 
 import android.webkit.WebResourceResponse;
 
+import com.google.common.net.InetAddresses;
+
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
+import java.util.concurrent.TimeUnit;
 
-import javax.net.ssl.HttpsURLConnection;
+import okhttp3.OkHttpClient;
+import okhttp3.Protocol;
+import okhttp3.Request;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
+import okio.BufferedSource;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 final class PublicIpLookup {
-    private static final String ENDPOINT = "https://uapis.cn/api/v1/network/myip";
+    private static final String UAPI = "https://uapis.cn/api/v1/network/myip";
+    private static final String IPIFY = "https://api64.ipify.org?format=json";
+    private static final int MAX_RESPONSE_BYTES = 8192;
+
+    // The native client follows the phone's network, independently of the WebView tunnel.
+    private static final OkHttpClient CLIENT = new OkHttpClient.Builder()
+            .protocols(Collections.singletonList(Protocol.HTTP_1_1))
+            .callTimeout(3, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build();
 
     static WebResourceResponse response() {
-        try {
-            // Android's normal HTTPS connection uses the phone's network outside the WebView's MusicCloud tunnel.
-            HttpsURLConnection connection = (HttpsURLConnection) new URL(ENDPOINT).openConnection();
-            try {
-                connection.setInstanceFollowRedirects(false);
-                connection.setUseCaches(false);
-                connection.setConnectTimeout(3500);
-                connection.setReadTimeout(3500);
-                connection.setRequestProperty("Accept", "application/json");
-                connection.setRequestProperty("Cache-Control", "no-cache");
-                connection.setRequestProperty("Connection", "close");
-                if (connection.getResponseCode() == HttpsURLConnection.HTTP_OK) {
-                    try (InputStream stream = connection.getInputStream()) {
-                        byte[] body = new byte[8192];
-                        int length = 0;
-                        while (length < body.length) {
-                            int read = stream.read(body, length, body.length - length);
-                            if (read == -1) return json(200, "OK", new ByteArrayInputStream(body, 0, length));
-                            length += read;
-                        }
-                    }
-                }
-            } finally {
-                connection.disconnect();
-            }
-        } catch (IOException ignored) { }
-        return json(502, "Bad Gateway", new ByteArrayInputStream(new byte[0]));
+        byte[] body = lookup(UAPI);
+        if (body == null) body = lookup(IPIFY);
+        return body == null ? json(502, "Bad Gateway", new byte[0]) : json(200, "OK", body);
     }
 
-    private static WebResourceResponse json(int status, String reason, InputStream body) {
+    private static byte[] lookup(String endpoint) {
+        // Refreshes after a network switch must open a connection on the current network.
+        Request request = new Request.Builder().url(endpoint)
+                .header("Accept", "application/json")
+                .header("Cache-Control", "no-cache")
+                .header("Connection", "close")
+                .build();
+        try (Response response = CLIENT.newCall(request).execute()) {
+            ResponseBody body = response.body();
+            if (!response.isSuccessful() || body == null || body.contentLength() > MAX_RESPONSE_BYTES) return null;
+            BufferedSource source = body.source();
+            if (source.request(MAX_RESPONSE_BYTES + 1L)) return null;
+
+            JSONObject payload = new JSONObject(source.readUtf8());
+            JSONObject nested = payload.optJSONObject("data");
+            JSONObject data = nested == null ? payload : nested;
+            String ip = data.optString("ip", "").trim();
+            if (!InetAddresses.isInetAddress(ip)) return null;
+
+            JSONObject result = new JSONObject().put("ip", ip);
+            if (data.opt("region") instanceof String region && !region.trim().isEmpty()) {
+                result.put("region", region.trim());
+            }
+            return result.toString().getBytes(StandardCharsets.UTF_8);
+        } catch (IOException | JSONException ignored) {
+            return null;
+        }
+    }
+
+    private static WebResourceResponse json(int status, String reason, byte[] body) {
         return new WebResourceResponse("application/json", "UTF-8", status, reason,
-                Collections.singletonMap("Cache-Control", "no-store"), body);
+                Collections.singletonMap("Cache-Control", "no-store"), new ByteArrayInputStream(body));
     }
 }

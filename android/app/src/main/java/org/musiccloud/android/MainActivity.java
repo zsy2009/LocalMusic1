@@ -61,12 +61,15 @@ public final class MainActivity extends AppCompatActivity {
     private static final String NATIVE_SETTINGS_PATH = "/.musiccloud/settings";
     private static final String NATIVE_PUBLIC_IP_PATH = "/api/android/public-ip";
     private static final String MOTION_PREFERENCE = "ui_effects";
+    private static final String THEME_PREFERENCE = "theme_color";
     private static final String DISCONNECTED = "连接不上 MusicCloud，请检查手机网络后重试。";
     private static final String TLS_ERROR = "HTTPS 证书校验失败，请向发安装包的人确认。";
+    private static final String NEEDS_ACTIVATION = "请先安装管理员提供的开通 APK 并完成开通，再覆盖安装此更新。";
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
 
     private FrameLayout root;
+    private ThemeColors theme;
     private ConnectionScreens screens;
     private WebFileActions webFiles;
     private BrowserPlayback playback;
@@ -95,12 +98,12 @@ public final class MainActivity extends AppCompatActivity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        screens = new ConnectionScreens(this, this::motionEnabled);
+        screens = new ConnectionScreens(this, this::motionEnabled, this::themeColor);
         webFiles = new WebFileActions(this);
         playback = new BrowserPlayback(this);
         networkChanges = new NetworkChanges(this, ui, this::networkAvailable);
         root = new FrameLayout(this);
-        root.setBackgroundColor(getColor(R.color.music_surface));
+        refreshTheme();
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         WindowInsetsControllerCompat bars = WindowCompat.getInsetsController(getWindow(), root);
         boolean light = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
@@ -136,7 +139,7 @@ public final class MainActivity extends AppCompatActivity {
         if (activation.hasSaved()) {
             connect(null);
         } else {
-            showPanel("", false, false);
+            showPanel(activation.canUnlock() ? "" : NEEDS_ACTIVATION, false, false);
         }
     }
 
@@ -165,16 +168,22 @@ public final class MainActivity extends AppCompatActivity {
                 ready = enteredCode != null ? activation.unlock(enteredCode) :
                         (pending != null ? pending : activation.restore());
             } catch (GeneralSecurityException | IllegalArgumentException error) {
+                if (!activation.canUnlock()) {
+                    finishError(null, false, NEEDS_ACTIVATION, false);
+                    return;
+                }
                 finishError(pending, wasActivated, enteredCode == null
                         ? "保存的开通信息已失效，请重新输入开通码。"
                         : "开通码有误，请向发安装包的人确认。", enteredCode == null);
                 return;
             } catch (JSONException | IOException error) {
-                finishError(pending, wasActivated, "开通配置无法读取，请向发安装包的人确认。", enteredCode == null);
+                finishError(pending, wasActivated, "开通配置无法读取，请向发安装包的人确认。",
+                        enteredCode == null && activation.canUnlock());
                 return;
             }
             if (ready == null) {
-                finishError(null, false, "请重新输入开通码。", true);
+                boolean canUnlock = activation.canUnlock();
+                finishError(null, false, canUnlock ? "请重新输入开通码。" : NEEDS_ACTIVATION, canUnlock);
                 return;
             }
             String host = hostOverride.isEmpty() ? ready.ipv4 : hostOverride;
@@ -235,7 +244,8 @@ public final class MainActivity extends AppCompatActivity {
     private void showPanel(String message, boolean connecting, boolean retry) {
         connectionScreen = null;
         root.removeAllViews();
-        View panel = screens.activation(message, connecting, retry, activation != null, this::clipboardCode,
+        boolean configured = activation != null && (activation.canUnlock() || connecting || retry);
+        View panel = screens.activation(message, connecting, retry, configured, this::clipboardCode,
                 code -> {
                     hideKeyboard();
                     connect(code);
@@ -299,8 +309,24 @@ public final class MainActivity extends AppCompatActivity {
                 + "window.musicCloudAndroidSetReducedMotion(" + !ValueAnimator.areAnimatorsEnabled() + ");", null);
     }
 
+    private int themeColor(int role) {
+        return theme.color(role);
+    }
+
+    private void refreshTheme() {
+        theme = new ThemeColors(this, getPreferences(MODE_PRIVATE).getString(THEME_PREFERENCE, ThemeColors.SYSTEM));
+        int surface = themeColor(R.color.music_surface);
+        root.setBackgroundColor(surface);
+        if (player != null) {
+            player.setBackgroundColor(surface);
+            player.evaluateJavascript("window.musicCloudAndroidSetSystemAccent?.("
+                    + JSONObject.quote(theme.systemAccent()) + ")", null);
+        }
+    }
+
     @Override protected void onResume() {
         super.onResume();
+        refreshTheme();
         if (player != null) sendSystemMotionPreference(player);
         refreshPublicIp();
     }
@@ -330,8 +356,8 @@ public final class MainActivity extends AppCompatActivity {
         if (view.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL) distance = -distance;
         view.animate().cancel();
         view.setTranslationX(distance * direction);
-        view.setAlpha(.85f);
-        view.animate().translationX(0).alpha(1).setDuration(200)
+        view.setAlpha(.76f);
+        view.animate().translationX(0).alpha(1).setDuration(235)
                 .setInterpolator(new DecelerateInterpolator()).start();
     }
 
@@ -344,7 +370,7 @@ public final class MainActivity extends AppCompatActivity {
         root.removeAllViews();
         WebView web = new WebView(this);
         player = web;
-        web.setBackgroundColor(getColor(R.color.music_surface));
+        web.setBackgroundColor(themeColor(R.color.music_surface));
         WebSettings config = web.getSettings();
         config.setJavaScriptEnabled(true);
         config.setDomStorageEnabled(true);
@@ -374,6 +400,12 @@ public final class MainActivity extends AppCompatActivity {
                                 if (action.opt("enabled") instanceof Boolean enabled) {
                                     getPreferences(MODE_PRIVATE).edit().putBoolean(MOTION_PREFERENCE, enabled).apply();
                                     sendSystemMotionPreference(view);
+                                }
+                            } else if ("theme-color".equals(action.optString("type"))) {
+                                String choice = action.optString("choice");
+                                if (ThemeColors.validChoice(choice)) {
+                                    getPreferences(MODE_PRIVATE).edit().putString(THEME_PREFERENCE, choice).apply();
+                                    refreshTheme();
                                 }
                             } else webFiles.message(action, reply);
                         } catch (JSONException | NullPointerException error) {
@@ -570,10 +602,10 @@ public final class MainActivity extends AppCompatActivity {
         TextView notice = new TextView(this);
         notice.setText("正在重新连接…");
         notice.setTextSize(12);
-        notice.setTextColor(getColor(R.color.music_on_secondary_container));
+        notice.setTextColor(themeColor(R.color.music_on_secondary_container));
         notice.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         GradientDrawable surface = new GradientDrawable();
-        surface.setColor(getColor(R.color.music_secondary_container));
+        surface.setColor(themeColor(R.color.music_secondary_container));
         surface.setCornerRadius(16 * density);
         notice.setBackground(surface);
         int pad = Math.round(10 * density);
