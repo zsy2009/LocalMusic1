@@ -64,7 +64,12 @@ public final class MainActivity extends AppCompatActivity {
     private static final String THEME_PREFERENCE = "theme_color";
     private static final String DISCONNECTED = "连接不上 MusicCloud，请检查手机网络后重试。";
     private static final String TLS_ERROR = "HTTPS 证书校验失败，请向发安装包的人确认。";
+    private static final String PAGE_ERROR = "MusicCloud 页面加载失败，请点「重试」。";
     private static final String NEEDS_ACTIVATION = "请先安装管理员提供的开通 APK 并完成开通，再覆盖安装此更新。";
+    private static final long PAGE_LOAD_TIMEOUT = 15_000;
+    private static final int MAX_PAGE_FAILURES = 2;
+    // The WebView proxy is shared by all activities in this process.
+    private static boolean webProxyOverridden;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
 
@@ -75,6 +80,7 @@ public final class MainActivity extends AppCompatActivity {
     private BrowserPlayback playback;
     private NetworkChanges networkChanges;
     private View connectionScreen;
+    private View pageCover;
     private TextView connectionNotice;
     private OnBackPressedCallback backNavigation;
     private Activation activation;
@@ -89,11 +95,16 @@ public final class MainActivity extends AppCompatActivity {
     private boolean checkingConnection;
     private int failedChecks;
     private int pageFailures;
+    private int pageLoadGeneration;
+    private boolean pageOpened;
+    private String pageHost;
+    private String loadingPage;
     private String failedPage;
 
     private final Runnable watchConnection = this::checkConnection;
+    private final Runnable watchPage = this::pageTimedOut;
     private final Runnable showReconnecting = () -> {
-        if (visible && (checkingConnection || failedChecks > 0)) showConnectionNotice();
+        if (visible && (checkingConnection || failedChecks > 0)) showConnectionNotice(false);
     };
 
     @Override protected void onCreate(Bundle state) {
@@ -151,10 +162,6 @@ public final class MainActivity extends AppCompatActivity {
 
     private void connect(String enteredCode) {
         if (busy) return;
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
-            showPanel("请更新手机的 Android System WebView 或 Chrome，再打开 MusicCloud。", false, false);
-            return;
-        }
         busy = true;
         ui.removeCallbacks(watchConnection);
         if (!retryStartup) showPanel("", true, false);
@@ -184,6 +191,11 @@ public final class MainActivity extends AppCompatActivity {
             if (ready == null) {
                 boolean canUnlock = activation.canUnlock();
                 finishError(null, false, canUnlock ? "请重新输入开通码。" : NEEDS_ACTIVATION, canUnlock);
+                return;
+            }
+            String publicHost = ready.publicHttpsHost();
+            if (publicHost.isEmpty() && !WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+                finishError(ready, wasActivated, "请更新手机的 Android System WebView 或 Chrome，再打开 MusicCloud。", false);
                 return;
             }
             String host = hostOverride.isEmpty() ? ready.ipv4 : hostOverride;
@@ -219,7 +231,7 @@ public final class MainActivity extends AppCompatActivity {
                 retryStartup = false;
                 failedChecks = 0;
                 connection = opened;
-                showPlayer(!wasActivated);
+                showPlayer(publicHost.isEmpty() ? ready.httpsHost : publicHost, !wasActivated);
             });
         });
     }
@@ -317,6 +329,7 @@ public final class MainActivity extends AppCompatActivity {
         theme = new ThemeColors(this, getPreferences(MODE_PRIVATE).getString(THEME_PREFERENCE, ThemeColors.SYSTEM));
         int surface = themeColor(R.color.music_surface);
         root.setBackgroundColor(surface);
+        if (pageCover != null) pageCover.setBackgroundColor(surface);
         if (player != null) {
             player.setBackgroundColor(surface);
             player.evaluateJavascript("window.musicCloudAndroidSetSystemAccent?.("
@@ -339,12 +352,14 @@ public final class MainActivity extends AppCompatActivity {
         super.onStart();
         visible = true;
         playback.setVisible(true);
+        if (loadingPage != null) trackPage(loadingPage);
         scheduleConnectionCheck(0);
     }
 
     @Override protected void onStop() {
         visible = false;
         ui.removeCallbacks(watchConnection);
+        ui.removeCallbacks(watchPage);
         ui.removeCallbacks(showReconnecting);
         playback.setVisible(false);
         super.onStop();
@@ -366,10 +381,12 @@ public final class MainActivity extends AppCompatActivity {
         if (focus != null) getSystemService(InputMethodManager.class).hideSoftInputFromWindow(focus.getWindowToken(), 0);
     }
 
-    private void showPlayer(boolean firstActivation) {
+    private void showPlayer(String host, boolean firstActivation) {
+        releasePlayer();
         root.removeAllViews();
         WebView web = new WebView(this);
         player = web;
+        pageHost = host;
         web.setBackgroundColor(themeColor(R.color.music_surface));
         WebSettings config = web.getSettings();
         config.setJavaScriptEnabled(true);
@@ -382,7 +399,6 @@ public final class MainActivity extends AppCompatActivity {
         if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
             WebSettingsCompat.setAlgorithmicDarkeningAllowed(config, false);
         }
-        String host = settings.httpsHost;
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             WebViewCompat.addWebMessageListener(web, "MusicCloudPlayback", Collections.singleton("https://" + host),
                     (view, message, origin, mainFrame, reply) -> {
@@ -471,11 +487,17 @@ public final class MainActivity extends AppCompatActivity {
                 if (view == player) {
                     webFiles.detach();
                     playback.detach();
+                    if (failedPage == null && isMusicCloud(Uri.parse(url), host)) trackPage(url);
                 }
             }
 
             @Override public void onPageCommitVisible(WebView view, String url) {
-                if (view == player && failedPage == null && isMusicCloud(Uri.parse(url), host)) pageFailures = 0;
+                if (view != player || failedPage != null || !isMusicCloud(Uri.parse(url), host)) return;
+                loadingPage = null;
+                ui.removeCallbacks(watchPage);
+                pageOpened = true;
+                pageFailures = 0;
+                hideConnectionNotice();
             }
 
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
@@ -502,22 +524,59 @@ public final class MainActivity extends AppCompatActivity {
             }
         });
         root.addView(web, new FrameLayout.LayoutParams(-1, -1));
-        ProxyConfig proxy = new ProxyConfig.Builder().addProxyRule("http://127.0.0.1:" + connection.port())
-                .removeImplicitRules().build();
-        ProxyController.getInstance().setProxyOverride(proxy, getMainExecutorCompat(), () -> {
-            if (player != web || destroyed) return;
-            web.loadUrl("https://" + host + "/" + (firstActivation ? "?android-activation=1" : ""));
-            scheduleConnectionCheck(1200);
-        });
+        showConnectionNotice(true);
+        loadPlayerPage(web, "https://" + host + "/" + (firstActivation ? "?android-activation=1" : ""));
+        scheduleConnectionCheck(1200);
+    }
+
+    private void loadPlayerPage(WebView web, String url) {
+        trackPage(url);
+        int generation = ++pageLoadGeneration;
+        Runnable load = () -> {
+            if (player == web && !destroyed && pageLoadGeneration == generation) web.loadUrl(url);
+        };
+        if (pageHost.equals(settings.httpsHost)) {
+            ProxyConfig proxy = new ProxyConfig.Builder().addProxyRule("http://127.0.0.1:" + connection.port())
+                    .removeImplicitRules().build();
+            webProxyOverridden = true;
+            ProxyController.getInstance().setProxyOverride(proxy, getMainExecutorCompat(), load);
+        } else if (webProxyOverridden) {
+            ProxyController.getInstance().clearProxyOverride(getMainExecutorCompat(), () -> {
+                if (player == web && !destroyed && pageLoadGeneration == generation) webProxyOverridden = false;
+                load.run();
+            });
+        } else {
+            load.run();
+        }
+    }
+
+    private void trackPage(String url) {
+        loadingPage = url;
+        ui.removeCallbacks(watchPage);
+        if (visible) ui.postDelayed(watchPage, PAGE_LOAD_TIMEOUT);
+    }
+
+    private void pageTimedOut() {
+        if (player != null && loadingPage != null) retryPage(player, Uri.parse(loadingPage), pageHost);
     }
 
     private void retryPage(WebView view, Uri url, String host) {
-        if (view != player || !isMusicCloud(url, host)) return;
-        failedPage = url.toString();
-        if (failedChecks == 0) {
-            scheduleConnectionCheck(pageFailures == 0 ? 0 : MusicCloudProxy.retryDelay(pageFailures - 1));
-            pageFailures = Math.min(5, pageFailures + 1);
+        if (view != player || failedPage != null || !isMusicCloud(url, host)) return;
+        ++pageLoadGeneration;
+        loadingPage = null;
+        ui.removeCallbacks(watchPage);
+        if (++pageFailures >= MAX_PAGE_FAILURES) {
+            if (!pageOpened && !host.equals(settings.httpsHost)
+                    && WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+                showPlayer(settings.httpsHost, "1".equals(url.getQueryParameter("android-activation")));
+            } else {
+                showConnectionError(PAGE_ERROR);
+            }
+            return;
         }
+        failedPage = url.toString();
+        showConnectionNotice(true);
+        if (failedChecks == 0) scheduleConnectionCheck(0);
     }
 
     private void scheduleConnectionCheck(long delay) {
@@ -579,13 +638,16 @@ public final class MainActivity extends AppCompatActivity {
             showConnectionError(terminalError);
         } else if (reached) {
             failedChecks = 0;
-            hideConnectionNotice();
             if (failedPage != null && player != null) {
                 String url = failedPage;
                 failedPage = null;
-                player.loadUrl(url);
+                loadPlayerPage(player, url);
+            } else if (loadingPage == null) {
+                hideConnectionNotice();
             }
             scheduleConnectionCheck(1200);
+        } else if (failedPage != null && failedChecks >= 3) {
+            showConnectionError(DISCONNECTED);
         } else {
             retryConnectionLater();
         }
@@ -596,11 +658,19 @@ public final class MainActivity extends AppCompatActivity {
         failedChecks = Math.min(4, failedChecks + 1);
     }
 
-    private void showConnectionNotice() {
-        if (player == null || connectionNotice != null) return;
+    private void showConnectionNotice(boolean coverPage) {
+        if (player == null) return;
+        if (coverPage && pageCover == null) {
+            pageCover = new View(this);
+            pageCover.setBackgroundColor(themeColor(R.color.music_surface));
+            pageCover.setClickable(true);
+            player.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            root.addView(pageCover, 1, new FrameLayout.LayoutParams(-1, -1));
+        }
+        if (connectionNotice != null) return;
         float density = getResources().getDisplayMetrics().density;
         TextView notice = new TextView(this);
-        notice.setText("正在重新连接…");
+        notice.setText(pageOpened ? "正在重新连接…" : "正在打开 MusicCloud…");
         notice.setTextSize(12);
         notice.setTextColor(themeColor(R.color.music_on_secondary_container));
         notice.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -613,12 +683,19 @@ public final class MainActivity extends AppCompatActivity {
         FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END);
         position.setMarginEnd(pad);
         position.topMargin = pad;
-        root.addView(notice, 1, position);
+        root.addView(notice, pageCover == null ? 1 : 2, position);
         connectionNotice = notice;
     }
 
     private void hideConnectionNotice() {
         ui.removeCallbacks(showReconnecting);
+        if (pageCover != null) {
+            root.removeView(pageCover);
+            pageCover = null;
+            if (player != null && connectionScreen == null) {
+                player.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+            }
+        }
         if (connectionNotice == null) return;
         root.removeView(connectionNotice);
         connectionNotice = null;
@@ -630,7 +707,7 @@ public final class MainActivity extends AppCompatActivity {
 
     private static boolean isMusicCloud(Uri url, String host) {
         return "https".equals(url.getScheme()) && host.equalsIgnoreCase(url.getHost())
-                && (url.getPort() == -1 || url.getPort() == 443);
+                && (url.getPort() == -1 || url.getPort() == 443) && url.getUserInfo() == null;
     }
 
     private void showConnectionError(String error) {
@@ -640,11 +717,25 @@ public final class MainActivity extends AppCompatActivity {
 
     private void stopPlayer() {
         ui.removeCallbacks(watchConnection);
-        hideConnectionNotice();
         checkingConnection = false;
-        failedPage = null;
         failedChecks = 0;
+        releasePlayer();
+        if (connection != null) {
+            MusicCloudProxy old = connection;
+            connection = null;
+            // Closing the proxy sockets lets blocked streams return.
+            worker.execute(old::close);
+        }
+    }
+
+    private void releasePlayer() {
+        hideConnectionNotice();
+        ui.removeCallbacks(watchPage);
+        ++pageLoadGeneration;
+        loadingPage = null;
+        failedPage = null;
         pageFailures = 0;
+        pageOpened = false;
         if (player != null) {
             webFiles.detach();
             playback.detach();
@@ -652,12 +743,6 @@ public final class MainActivity extends AppCompatActivity {
             player = null;
             if (old.getParent() instanceof ViewGroup parent) parent.removeView(old);
             old.destroy();
-        }
-        if (connection != null) {
-            MusicCloudProxy old = connection;
-            connection = null;
-            // Closing the proxy sockets makes any blocked streams return.
-            worker.execute(old::close);
         }
     }
 

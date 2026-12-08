@@ -187,6 +187,10 @@ final class Activation {
             }
         }
 
+        String publicHttpsHost() {
+            return BuildConfig.PUBLIC_RELAY_FINGERPRINT.equals(fingerprint) ? BuildConfig.PUBLIC_HTTPS_HOST : "";
+        }
+
         static boolean validPort(int port) {
             return port >= 1 && port <= 65535;
         }

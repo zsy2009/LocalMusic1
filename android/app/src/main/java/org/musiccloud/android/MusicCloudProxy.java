@@ -124,8 +124,11 @@ final class MusicCloudProxy implements Closeable {
         } catch (JSchException error) {
             newSession.disconnect();
             if (pin.mismatch) throw new IdentityError();
-            if (!banner.homeUnavailable && error.getMessage() != null
-                    && error.getMessage().startsWith("Auth fail")) throw new AuthorizationError();
+            String message = error.getMessage();
+            if (!banner.homeUnavailable && message != null
+                    && (message.startsWith("Auth fail") || message.startsWith("Auth cancel"))) {
+                throw new AuthorizationError();
+            }
             throw error;
         }
     }

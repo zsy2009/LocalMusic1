@@ -62,6 +62,9 @@ final class PlaybackTransport implements DataSource.Factory {
     static Uri artworkUri(String value) {
         if (value.isEmpty()) return null;
         Uri uri = Uri.parse(value.startsWith("/") ? "https://" + BuildConfig.TLS_HOST + value : value);
+        if (!BuildConfig.PUBLIC_HTTPS_HOST.isEmpty() && isHttpsOrigin(uri, BuildConfig.PUBLIC_HTTPS_HOST)) {
+            uri = uri.buildUpon().authority(BuildConfig.TLS_HOST).build();
+        }
         return isArtworkUri(uri) ? uri : null;
     }
 
@@ -72,7 +75,11 @@ final class PlaybackTransport implements DataSource.Factory {
     }
 
     private static boolean sameOrigin(Uri uri) {
-        return "https".equals(uri.getScheme()) && BuildConfig.TLS_HOST.equalsIgnoreCase(uri.getHost())
+        return isHttpsOrigin(uri, BuildConfig.TLS_HOST);
+    }
+
+    private static boolean isHttpsOrigin(Uri uri, String host) {
+        return "https".equals(uri.getScheme()) && host.equalsIgnoreCase(uri.getHost())
                 && (uri.getPort() == -1 || uri.getPort() == 443) && uri.getUserInfo() == null;
     }
 
