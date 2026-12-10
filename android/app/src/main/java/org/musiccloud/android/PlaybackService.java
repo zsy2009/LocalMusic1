@@ -35,10 +35,6 @@ import androidx.media3.session.SessionResult;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 
-import org.json.JSONArray;
-import org.json.JSONException;
-import org.json.JSONObject;
-
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -50,10 +46,11 @@ import java.util.concurrent.Executors;
 
 @OptIn(markerClass = UnstableApi.class)
 public final class PlaybackService extends MediaSessionService {
-    static final SessionCommand AUTHORIZE = new SessionCommand("musiccloud.authorize", Bundle.EMPTY);
-    static final SessionCommand SET_QUEUE = new SessionCommand("musiccloud.set_queue", Bundle.EMPTY);
+    static final SessionCommand SET_QUALITY = new SessionCommand("musiccloud.set_quality", Bundle.EMPTY);
     static final SessionCommand SET_ARTWORK = new SessionCommand("musiccloud.set_artwork", Bundle.EMPTY);
     static final SessionCommand SPECTRUM = new SessionCommand("musiccloud.spectrum", Bundle.EMPTY);
+    static final String SPECTRUM_ENABLED = "enabled";
+    static final String SPECTRUM_LEVELS = "levels";
     static final String MEDIA_ID = "mediaId";
     static final String QUALITY = "quality";
     private static final List<String> QUALITIES = Arrays.asList("original", "hires", "lossless", "high", "standard");
@@ -62,12 +59,14 @@ public final class PlaybackService extends MediaSessionService {
     private final ExecutorService reporter = Executors.newSingleThreadExecutor();
     private final PlaybackSpectrum spectrum = new PlaybackSpectrum();
     private final Map<Uri, String> observedQualities = new HashMap<>();
+    private final Runnable accountChanged = () -> main.post(this::syncAccount);
+    private MusicCloudApi api;
     private PlaybackTransport transport;
     private PlaybackArtwork artwork;
     private NetworkChanges networkChanges;
     private ExoPlayer player;
     private MediaSession session;
-    private String accessToken = "";
+    private MusicCloudApi.Account account;
     private String lastPlayed = "";
     private boolean reportedStats;
     private int recoveryAttempts;
@@ -84,8 +83,9 @@ public final class PlaybackService extends MediaSessionService {
 
     @Override public void onCreate() {
         super.onCreate();
-        transport = new PlaybackTransport((uri, quality) -> main.post(() -> {
-            if (session != null && !accessToken.isEmpty() && QUALITIES.contains(quality)) {
+        api = MusicCloudApi.get(this);
+        transport = new PlaybackTransport(api, (uri, quality) -> main.post(() -> {
+            if (session != null && account != null && QUALITIES.contains(quality)) {
                 observedQualities.put(uri, quality);
                 updateQuality();
             }
@@ -141,6 +141,8 @@ public final class PlaybackService extends MediaSessionService {
                 .build();
         // A restored selection should only show in the system once playback has started.
         setShowNotificationForIdlePlayer(SHOW_NOTIFICATION_FOR_IDLE_PLAYER_NEVER);
+        api.watchAccount(accountChanged);
+        syncAccount();
         player.addListener(new Player.Listener() {
             @Override public void onEvents(Player state, Player.Events events) {
                 if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_TIMELINE_CHANGED,
@@ -154,8 +156,8 @@ public final class PlaybackService extends MediaSessionService {
                 if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION) || !state.getPlayWhenReady()) {
                     main.removeCallbacks(resumeStream);
                     recoveryAttempts = 0;
-                    reportedStats = false;
                 }
+                if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) reportedStats = false;
                 main.removeCallbacks(recordStats);
                 MediaItem item = state.getCurrentMediaItem();
                 if (item == null || !state.isPlaying()) return;
@@ -171,11 +173,7 @@ public final class PlaybackService extends MediaSessionService {
                 MediaItem item = player.getCurrentMediaItem();
                 if (item == null || item.localConfiguration == null) return;
                 if (httpStatus(error) == 503 && !"original".equals(requestedQuality(item))) {
-                    int index = player.getCurrentMediaItemIndex();
-                    long position = player.getCurrentPosition();
-                    player.replaceMediaItem(index, withQuality(item, "original"));
-                    player.seekTo(index, position);
-                    player.prepare();
+                    changeQuality("original");
                 } else if (player.getPlayWhenReady() && canRetry(error)) {
                     main.removeCallbacks(resumeStream);
                     main.postDelayed(resumeStream, PlaybackTransport.retryDelay(recoveryAttempts));
@@ -197,8 +195,28 @@ public final class PlaybackService extends MediaSessionService {
             if (controller.getUid() != getApplicationInfo().uid) {
                 return MediaSession.ConnectionResult.accept(defaults, playerCommands);
             }
-            var commands = defaults.buildUpon().add(AUTHORIZE).add(SET_QUEUE).add(SET_ARTWORK).add(SPECTRUM).build();
-            return MediaSession.ConnectionResult.accept(commands, playerCommands);
+            var commands = defaults.buildUpon().add(SET_QUALITY).add(SET_ARTWORK).add(SPECTRUM).build();
+            return MediaSession.ConnectionResult.accept(commands, MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS);
+        }
+
+        @Override public ListenableFuture<List<MediaItem>> onAddMediaItems(MediaSession session,
+                MediaSession.ControllerInfo controller, List<MediaItem> items) {
+            syncAccount();
+            if (controller.getUid() != getApplicationInfo().uid || account == null) {
+                return Futures.immediateFailedFuture(new SecurityException("MusicCloud sign-in required"));
+            }
+            List<MediaItem> resolved = new ArrayList<>(items.size());
+            for (MediaItem item : items) {
+                if (!item.mediaId.matches("[1-9][0-9]*")) {
+                    return Futures.immediateFailedFuture(new IllegalArgumentException("Invalid song ID"));
+                }
+                MediaMetadata metadata = item.mediaMetadata;
+                Uri cover = PlaybackTransport.isArtworkUri(metadata.artworkUri) ? metadata.artworkUri : null;
+                MediaItem source = new MediaItem.Builder().setMediaId(item.mediaId)
+                        .setMediaMetadata(metadata.buildUpon().setArtworkUri(cover).build()).build();
+                resolved.add(withQuality(source, qualityOrOriginal(requestedQuality(item))));
+            }
+            return Futures.immediateFuture(resolved);
         }
 
         @Override public ListenableFuture<SessionResult> onCustomCommand(MediaSession session,
@@ -206,29 +224,28 @@ public final class PlaybackService extends MediaSessionService {
             if (controller.getUid() != getApplicationInfo().uid) {
                 return result(SessionError.ERROR_PERMISSION_DENIED);
             }
-            try {
-                if (AUTHORIZE.equals(command)) {
-                    String next = args.getString("token", "");
-                    if (next.length() > 8192 || !next.matches("[A-Za-z0-9._-]*")) {
-                        return result(SessionError.ERROR_BAD_VALUE);
-                    }
-                    authorize(next);
-                } else if (SET_QUEUE.equals(command)) {
-                    if (accessToken.isEmpty()) return result(SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED);
-                    setQueue(new JSONObject(args.getString("queue", "")));
-                } else if (SET_ARTWORK.equals(command)) {
-                    if (accessToken.isEmpty()) return result(SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED);
-                    updateArtwork(args.getString(MEDIA_ID, ""), PlaybackTransport.artworkUri(args.getString("cover", "")));
-                } else if (SPECTRUM.equals(command)) {
-                    spectrum.setEnabled(args.getBoolean("enabled") && !accessToken.isEmpty());
-                    Bundle response = new Bundle();
-                    response.putByteArray("levels", spectrum.levels());
-                    return Futures.immediateFuture(new SessionResult(SessionResult.RESULT_SUCCESS, response));
-                } else {
-                    return result(SessionError.ERROR_NOT_SUPPORTED);
+            syncAccount();
+            if (account == null) return result(SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED);
+            if (SET_QUALITY.equals(command)) {
+                String quality = qualityOrOriginal(args.getString(QUALITY, "original"));
+                MediaItem current = player.getCurrentMediaItem();
+                if (current != null && args.getBoolean("preferred")) {
+                    int index = player.getCurrentMediaItemIndex();
+                    updateQueueQuality(0, index, quality);
+                    updateQueueQuality(index + 1, player.getMediaItemCount(), quality);
+                    changeQuality(quality);
+                } else if (current != null && current.mediaId.equals(args.getString(MEDIA_ID))) {
+                    changeQuality(quality);
                 }
-            } catch (JSONException | IllegalArgumentException error) {
-                return result(SessionError.ERROR_BAD_VALUE);
+            } else if (SET_ARTWORK.equals(command)) {
+                updateArtwork(args.getString(MEDIA_ID, ""), PlaybackTransport.artworkUri(args.getString("cover", "")));
+            } else if (SPECTRUM.equals(command)) {
+                spectrum.setEnabled(args.getBoolean(SPECTRUM_ENABLED));
+                Bundle response = new Bundle();
+                response.putByteArray(SPECTRUM_LEVELS, spectrum.levels());
+                return Futures.immediateFuture(new SessionResult(SessionResult.RESULT_SUCCESS, response));
+            } else {
+                return result(SessionError.ERROR_NOT_SUPPORTED);
             }
             return result(SessionResult.RESULT_SUCCESS);
         }
@@ -238,12 +255,13 @@ public final class PlaybackService extends MediaSessionService {
         return Futures.immediateFuture(new SessionResult(code));
     }
 
-    private void authorize(String next) {
-        if (accessToken.equals(next)) return;
+    private void syncAccount() {
+        MusicCloudApi.Account next = api.activeAccount();
+        if (session == null || account == next) return;
         player.pause();
         player.stop();
         player.clearMediaItems();
-        accessToken = next;
+        account = next;
         transport.authorize(next);
         observedQualities.clear();
         lastPlayed = "";
@@ -252,37 +270,25 @@ public final class PlaybackService extends MediaSessionService {
         updateQuality();
     }
 
-    private void setQueue(JSONObject data) throws JSONException {
-        JSONArray songs = data.getJSONArray("songs");
-        int index = data.getInt("index");
-        if (index < 0 || index >= songs.length()) throw new JSONException("Invalid playlist position");
-        String preferred = qualityOrOriginal(data.optString("preferred"));
-        String selected = qualityOrOriginal(data.optString("quality"));
-        List<MediaItem> items = new ArrayList<>(songs.length());
-        for (int i = 0; i < songs.length(); i++) {
-            JSONObject song = songs.getJSONObject(i);
-            long songId = song.getLong("id");
-            if (songId < 1) throw new JSONException("Invalid song ID");
-            String id = Long.toString(songId);
-            MediaMetadata metadata = new MediaMetadata.Builder()
-                    .setTitle(song.getString("title")).setArtist(song.optString("artist"))
-                    .setAlbumTitle(song.optString("album")).setIsPlayable(true)
-                    .setArtworkUri(PlaybackTransport.artworkUri(song.optString("cover"))).build();
-            items.add(withQuality(new MediaItem.Builder().setMediaId(id).setMediaMetadata(metadata).build(),
-                    i == index ? selected : preferred));
-        }
-        int mode = data.optInt("mode");
-        float speed = (float) data.optDouble("speed", 1);
-        long position = Math.max(0L, Math.round(data.optDouble("position", 0) * 1000));
-        player.setRepeatMode(mode == 1 ? Player.REPEAT_MODE_ONE : Player.REPEAT_MODE_ALL);
-        player.setShuffleModeEnabled(mode == 2);
-        player.setPlaybackSpeed(Math.max(.25f, Math.min(4, speed)));
-        player.setVolume(data.optBoolean("muted") ? 0f : 1f);
-        if (!data.optBoolean("autoplay")) player.pause();
-        player.setMediaItems(items, index, position);
+    private void changeQuality(String quality) {
+        MediaItem item = player.getCurrentMediaItem();
+        if (item == null || requestedQuality(item).equals(quality)) return;
+        int index = player.getCurrentMediaItemIndex();
+        long position = player.getCurrentPosition();
+        player.replaceMediaItem(index, withQuality(item, quality));
+        player.seekTo(index, position);
         player.prepare();
-        if (data.optBoolean("autoplay")) player.play();
         updateQuality();
+    }
+
+    private void updateQueueQuality(int start, int end, String quality) {
+        if (start >= end) return;
+        List<MediaItem> updated = new ArrayList<>(end - start);
+        for (int index = start; index < end; index++) {
+            MediaItem item = player.getMediaItemAt(index);
+            updated.add(requestedQuality(item).equals(quality) ? item : withQuality(item, quality));
+        }
+        player.replaceMediaItems(start, end, updated);
     }
 
     private static MediaItem withQuality(MediaItem item, String quality) {
@@ -342,11 +348,12 @@ public final class PlaybackService extends MediaSessionService {
     }
 
     private void report(String id, boolean stats) {
-        String token = accessToken;
-        if (!token.isEmpty()) reporter.execute(() -> transport.report(id, stats, token));
+        MusicCloudApi.Account owner = account;
+        if (owner != null) reporter.execute(() -> transport.report(id, stats, owner));
     }
 
     @Override public void onDestroy() {
+        api.unwatchAccount(accountChanged);
         networkChanges.close();
         main.removeCallbacksAndMessages(null);
         session.release();

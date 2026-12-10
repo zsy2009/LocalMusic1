@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for a published MusicCloud Android release
+
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=60s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

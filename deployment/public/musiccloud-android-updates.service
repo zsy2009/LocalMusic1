@@ -1,0 +1,15 @@
+[Unit]
+Description=Synchronize the MusicCloud Android update from GitHub Releases
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/lib/musiccloud/sync_updates.py
+TimeoutStartSec=110
+StateDirectory=musiccloud-updates
+StateDirectoryMode=0755
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes

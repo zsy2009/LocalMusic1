@@ -1,12 +1,8 @@
 package org.musiccloud.android;
 
-import android.webkit.WebResourceResponse;
-
 import com.google.common.net.InetAddresses;
 
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.concurrent.TimeUnit;
 
@@ -32,13 +28,14 @@ final class PublicIpLookup {
             .followSslRedirects(false)
             .build();
 
-    static WebResourceResponse response() {
-        byte[] body = lookup(UAPI);
-        if (body == null) body = lookup(IPIFY);
-        return body == null ? json(502, "Bad Gateway", new byte[0]) : json(200, "OK", body);
+    static String current() throws IOException {
+        String value = lookup(UAPI);
+        if (value == null) value = lookup(IPIFY);
+        if (value == null) throw new IOException("公网 IP 暂时无法查询。");
+        return value;
     }
 
-    private static byte[] lookup(String endpoint) {
+    private static String lookup(String endpoint) {
         // Refreshes after a network switch must open a connection on the current network.
         Request request = new Request.Builder().url(endpoint)
                 .header("Accept", "application/json")
@@ -57,18 +54,11 @@ final class PublicIpLookup {
             String ip = data.optString("ip", "").trim();
             if (!InetAddresses.isInetAddress(ip)) return null;
 
-            JSONObject result = new JSONObject().put("ip", ip);
-            if (data.opt("region") instanceof String region && !region.trim().isEmpty()) {
-                result.put("region", region.trim());
-            }
-            return result.toString().getBytes(StandardCharsets.UTF_8);
+            String region = MusicCloudApi.text(data, "region").trim();
+            return region.isEmpty() ? ip : ip + " · " + region;
         } catch (IOException | JSONException ignored) {
             return null;
         }
     }
 
-    private static WebResourceResponse json(int status, String reason, byte[] body) {
-        return new WebResourceResponse("application/json", "UTF-8", status, reason,
-                Collections.singletonMap("Cache-Control", "no-store"), new ByteArrayInputStream(body));
-    }
 }

@@ -1,0 +1,540 @@
+package org.musiccloud.android;
+
+import android.content.res.ColorStateList;
+import android.graphics.Typeface;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.ImageButton;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.TextView;
+
+import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
+
+import com.google.android.material.button.MaterialButton;
+import com.google.android.material.progressindicator.LinearProgressIndicator;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Objects;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import static org.musiccloud.android.NativeViews.FILL;
+import static org.musiccloud.android.NativeViews.WRAP;
+
+final class PlaybackScreen {
+    interface Actions {
+        void open(boolean open);
+        void toggle();
+        void skip(boolean next);
+        void seek(long position);
+        void mode();
+        void favorite();
+        void menu(View anchor);
+        void queue();
+        void retryLyrics();
+        void toggleVisualizer();
+    }
+
+    final LinearLayout mini;
+    final LinearLayout view;
+    private final NativeViews ui;
+    private final CoverImages covers;
+    private final ImageView miniCover;
+    private final ImageView cover;
+    private final TextView miniTitle;
+    private final TextView miniArtist;
+    private final LinearLayout trackDetails;
+    private final TextView title;
+    private final TextView artist;
+    private final TextView album;
+    private final TextView quality;
+    private final TextView playerStatus;
+    private final TextView elapsed;
+    private final TextView total;
+    private final ImageButton play;
+    private final ImageButton miniPlay;
+    private final ImageButton previous;
+    private final ImageButton next;
+    private final ImageButton miniNext;
+    private final ImageButton mode;
+    private final ImageButton favorite;
+    private final SeekBar seek;
+    private final LinearProgressIndicator miniProgress;
+    private final View artPage;
+    private final LinearLayout lyricPage;
+    private final RecyclerView lyricList;
+    private final LinearLayoutManager lyricLayout;
+    private final TextView lyricStatus;
+    private final View lyricRetry;
+    private final View follow;
+    private final LyricAdapter lyrics;
+    private final RhythmBar fullRhythm;
+    private final RhythmBar miniRhythm;
+    private final MaterialButton lyricToggle;
+    private final MaterialButton rhythmToggle;
+    private MusicCatalog.Song displayedSong;
+    private long duration;
+    private boolean dragging;
+    private boolean following = true;
+
+    PlaybackScreen(NativeViews ui, CoverImages covers, Actions actions) {
+        this.ui = ui;
+        this.covers = covers;
+        mini = ui.column();
+        mini.setBackground(ui.surface(R.color.music_surface_high, 20));
+        mini.setClipToOutline(true);
+        mini.setVisibility(View.GONE);
+        miniProgress = new LinearProgressIndicator(ui.context);
+        miniProgress.setIndicatorColor(ui.color(R.color.music_primary));
+        miniProgress.setTrackColor(ui.color(R.color.music_surface_low));
+        miniProgress.setTrackThickness(ui.dp(3));
+        miniProgress.setTrackStopIndicatorSize(0);
+        miniProgress.setIndicatorTrackGapSize(0);
+        miniProgress.setMax(1000);
+        LinearLayout strip = ui.row();
+        strip.setPadding(ui.dp(10), ui.dp(3), ui.dp(3), ui.dp(3));
+        mini.addView(strip);
+        mini.addView(miniProgress, new LinearLayout.LayoutParams(FILL, WRAP));
+        LinearLayout miniTrack = ui.row();
+        miniTrack.setMinimumHeight(ui.dp(52));
+        miniCover = ui.cover(12);
+        miniTrack.addView(miniCover, new LinearLayout.LayoutParams(ui.dp(46), ui.dp(46)));
+        LinearLayout miniLabels = ui.column();
+        miniLabels.setPaddingRelative(ui.dp(10), 0, ui.dp(8), 0);
+        miniTitle = ui.title("", 15);
+        miniArtist = ui.text("", 12, R.color.music_on_variant);
+        NativeViews.truncate(miniTitle, 1);
+        NativeViews.truncate(miniArtist, 1);
+        miniLabels.addView(miniTitle);
+        LinearLayout miniDetails = ui.row();
+        miniDetails.addView(miniArtist, new LinearLayout.LayoutParams(0, WRAP, 1));
+        miniRhythm = new RhythmBar(ui, 8, 3);
+        LinearLayout.LayoutParams miniRhythmParams = new LinearLayout.LayoutParams(ui.dp(40), ui.dp(15));
+        miniRhythmParams.setMarginStart(ui.dp(6));
+        miniDetails.addView(miniRhythm, miniRhythmParams);
+        miniLabels.addView(miniDetails);
+        miniTrack.addView(miniLabels, new LinearLayout.LayoutParams(0, WRAP, 1));
+        ui.clickable(miniTrack, () -> actions.open(true));
+        strip.addView(miniTrack, new LinearLayout.LayoutParams(0, WRAP, 1));
+        miniPlay = ui.icon(R.drawable.ic_play, ui.context.getString(R.string.play), actions::toggle);
+        miniPlay.setBackground(ui.ripple(R.color.music_primary_container, R.color.music_on_primary_container, 20));
+        miniNext = ui.icon(R.drawable.ic_next, ui.context.getString(R.string.next_track), () -> actions.skip(true));
+        strip.addView(miniPlay, iconSize(48));
+        strip.addView(miniNext, iconSize(48));
+
+        view = ui.column();
+        view.setBackgroundColor(ui.color(R.color.music_surface));
+        LinearLayout header = ui.row();
+        header.setPadding(ui.dp(8), 0, ui.dp(8), 0);
+        header.addView(ui.icon(R.drawable.ic_down, "收起播放器", () -> actions.open(false)), iconSize(48));
+        TextView heading = ui.title(ui.context.getString(R.string.now_playing), 20);
+        heading.setGravity(Gravity.CENTER);
+        header.addView(heading, new LinearLayout.LayoutParams(0, WRAP, 1));
+        ImageButton options = ui.icon(R.drawable.ic_more, "播放选项", () -> { });
+        options.setOnClickListener(actions::menu);
+        header.addView(options, iconSize(48));
+        view.addView(header);
+
+        FrameLayout body = new FrameLayout(ui.context);
+        trackDetails = ui.column();
+        trackDetails.setGravity(Gravity.CENTER);
+        trackDetails.setPadding(ui.dp(20), ui.dp(10), ui.dp(20), ui.dp(14));
+        cover = ui.cover(26);
+        trackDetails.addView(cover, iconSize(92));
+        title = ui.title("", 28);
+        title.setGravity(Gravity.CENTER);
+        NativeViews.truncate(title, 2);
+        ui.add(trackDetails, title, 14);
+        artist = ui.text("", 16, R.color.music_on_variant);
+        artist.setGravity(Gravity.CENTER);
+        NativeViews.truncate(artist, 2);
+        ui.add(trackDetails, artist, 3);
+        album = ui.text("", 13, R.color.music_on_variant);
+        album.setGravity(Gravity.CENTER);
+        NativeViews.truncate(album, 1);
+        ui.add(trackDetails, album, 3);
+        quality = ui.text("", 12, R.color.music_on_primary_container);
+        quality.setGravity(Gravity.CENTER);
+        quality.setPadding(ui.dp(10), ui.dp(3), ui.dp(10), ui.dp(3));
+        quality.setBackground(ui.surface(R.color.music_primary_container, 12));
+        quality.setVisibility(View.GONE);
+        LinearLayout.LayoutParams qualityParams = new LinearLayout.LayoutParams(WRAP, WRAP);
+        qualityParams.topMargin = ui.dp(8);
+        trackDetails.addView(quality, qualityParams);
+        ScrollView artworkScroll = new ScrollView(ui.context) {
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                int available = Math.min(MeasureSpec.getSize(widthSpec) - ui.dp(40), MeasureSpec.getSize(heightSpec) - ui.dp(152));
+                int size = Math.max(ui.dp(72), Math.min(ui.dp(360), available));
+                ViewGroup.LayoutParams artwork = cover.getLayoutParams();
+                if (artwork.width != size) {
+                    artwork.width = size;
+                    artwork.height = size;
+                    cover.forceLayout();
+                    trackDetails.forceLayout();
+                }
+                super.onMeasure(widthSpec, heightSpec);
+            }
+        };
+        artworkScroll.setFillViewport(true);
+        artworkScroll.addView(trackDetails, new ScrollView.LayoutParams(FILL, WRAP));
+        artPage = artworkScroll;
+        body.addView(artPage, new FrameLayout.LayoutParams(FILL, FILL));
+
+        lyricPage = ui.column();
+        lyricPage.setVisibility(View.GONE);
+        lyricPage.setPadding(ui.dp(16), 0, ui.dp(16), 0);
+        lyricStatus = ui.text("正在加载歌词…", 15, R.color.music_on_variant);
+        lyricStatus.setGravity(Gravity.CENTER);
+        ui.add(lyricPage, lyricStatus, 18);
+        lyricRetry = ui.textButton("重试歌词", actions::retryLyrics);
+        lyricRetry.setVisibility(View.GONE);
+        lyricPage.addView(lyricRetry);
+        lyricList = new RecyclerView(ui.context);
+        lyricLayout = new LinearLayoutManager(ui.context);
+        lyricList.setLayoutManager(lyricLayout);
+        lyricList.setItemAnimator(null);
+        lyrics = new LyricAdapter(actions);
+        lyricList.setAdapter(lyrics);
+        lyricPage.addView(lyricList, new LinearLayout.LayoutParams(FILL, 0, 1));
+        follow = ui.textButton("跟随当前歌词", () -> {
+            following = true;
+            centerLyric();
+            updateFollow();
+        });
+        lyricPage.addView(follow);
+        lyricList.addOnScrollListener(new RecyclerView.OnScrollListener() {
+            @Override public void onScrollStateChanged(RecyclerView list, int state) {
+                if (state == RecyclerView.SCROLL_STATE_DRAGGING && lyrics.active >= 0) {
+                    following = false;
+                    updateFollow();
+                }
+            }
+        });
+        follow.setVisibility(View.GONE);
+        body.addView(lyricPage, new FrameLayout.LayoutParams(FILL, FILL));
+
+        LinearLayout controls = ui.column();
+        controls.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(7));
+        playerStatus = ui.text("", 13, R.color.music_on_variant);
+        playerStatus.setGravity(Gravity.CENTER);
+        playerStatus.setVisibility(View.GONE);
+        controls.addView(playerStatus, new LinearLayout.LayoutParams(FILL, WRAP));
+        fullRhythm = new RhythmBar(ui, PlaybackSpectrum.BAND_COUNT, 7);
+        LinearLayout.LayoutParams rhythmParams = new LinearLayout.LayoutParams(FILL, ui.dp(22));
+        rhythmParams.setMargins(ui.dp(8), ui.dp(2), ui.dp(8), 0);
+        controls.addView(fullRhythm, rhythmParams);
+        seek = new SeekBar(ui.context);
+        seek.setMax(1000);
+        seek.setProgressTintList(ColorStateList.valueOf(ui.color(R.color.music_primary)));
+        seek.setThumbTintList(ColorStateList.valueOf(ui.color(R.color.music_primary)));
+        seek.setContentDescription("播放进度");
+        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onStartTrackingTouch(SeekBar bar) { dragging = true; }
+            @Override public void onStopTrackingTouch(SeekBar bar) {
+                dragging = false;
+                if (duration > 0) actions.seek(position(bar.getProgress()));
+            }
+            @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                if (!fromUser || duration <= 0) return;
+                updateTime(elapsed, position(progress));
+                if (!dragging) actions.seek(position(progress));
+            }
+        });
+        controls.addView(seek, new LinearLayout.LayoutParams(FILL, ui.dp(40)));
+        LinearLayout times = ui.row();
+        times.setPadding(ui.dp(6), 0, ui.dp(6), 0);
+        elapsed = ui.text("0:00", 13, R.color.music_on_variant);
+        total = ui.text("0:00", 13, R.color.music_on_variant);
+        elapsed.setTypeface(Typeface.MONOSPACE);
+        total.setTypeface(Typeface.MONOSPACE);
+        times.addView(elapsed, new LinearLayout.LayoutParams(0, WRAP, 1));
+        times.addView(total);
+        controls.addView(times);
+
+        LinearLayout transport = ui.row();
+        transport.setGravity(Gravity.CENTER);
+        mode = ui.icon(R.drawable.ic_repeat, "列表循环", actions::mode);
+        previous = ui.icon(R.drawable.ic_previous, ui.context.getString(R.string.previous_track), () -> actions.skip(false));
+        play = ui.icon(R.drawable.ic_play, ui.context.getString(R.string.play), actions::toggle);
+        play.setBackground(ui.ripple(R.color.music_primary, R.color.music_on_primary, 30));
+        play.setImageTintList(ColorStateList.valueOf(ui.color(R.color.music_on_primary)));
+        next = ui.icon(R.drawable.ic_next, ui.context.getString(R.string.next_track), () -> actions.skip(true));
+        favorite = ui.icon(R.drawable.ic_favorite_outline, "喜欢", actions::favorite);
+        transport.addView(mode, iconSize(48));
+        transport.addView(previous, iconSize(48));
+        transport.addView(play, new LinearLayout.LayoutParams(ui.dp(64), ui.dp(56)));
+        transport.addView(next, iconSize(48));
+        transport.addView(favorite, iconSize(48));
+        ui.add(controls, transport, 6);
+
+        LinearLayout shortcuts = ui.row();
+        shortcuts.setGravity(Gravity.CENTER);
+        lyricToggle = ui.toggleButton(ui.context.getString(R.string.lyrics), () -> showLyrics(!lyricsVisible()));
+        shortcuts.addView(lyricToggle, shortcutParams(false));
+        var queue = ui.textButton(ui.context.getString(R.string.play_queue), actions::queue);
+        queue.setContentDescription("播放队列");
+        shortcuts.addView(queue, shortcutParams(true));
+        rhythmToggle = ui.toggleButton(ui.context.getString(R.string.rhythm_bar), actions::toggleVisualizer);
+        shortcuts.addView(rhythmToggle, shortcutParams(true));
+        lyricToggle.setCornerRadius(ui.dp(18));
+        queue.setCornerRadius(ui.dp(18));
+        rhythmToggle.setCornerRadius(ui.dp(18));
+        ui.add(controls, shortcuts, 3);
+
+        View dock = ui.scroll(controls);
+        dock.setBackground(ui.surface(R.color.music_surface_low, 24));
+        dock.setClipToOutline(true);
+        view.addView(new PlayerContent(ui, body, dock), new LinearLayout.LayoutParams(FILL, 0, 1));
+    }
+
+    private LinearLayout.LayoutParams iconSize(float dp) { return new LinearLayout.LayoutParams(ui.dp(dp), ui.dp(dp)); }
+
+    private LinearLayout.LayoutParams shortcutParams(boolean spaced) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, WRAP, 1);
+        if (spaced) params.setMarginStart(ui.dp(6));
+        return params;
+    }
+
+    private static final class PlayerContent extends LinearLayout {
+        private final NativeViews ui;
+
+        PlayerContent(NativeViews ui, View body, View dock) {
+            super(ui.context);
+            this.ui = ui;
+            setOrientation(VERTICAL);
+            setGravity(Gravity.CENTER_HORIZONTAL);
+            addView(body, new LayoutParams(FILL, 0, 1));
+            LayoutParams dockParams = new LayoutParams(FILL, WRAP);
+            dockParams.setMargins(ui.dp(10), ui.dp(2), ui.dp(10), ui.dp(8));
+            addView(dock, dockParams);
+        }
+
+        @Override protected void onMeasure(int widthSpec, int heightSpec) {
+            int width = MeasureSpec.getSize(widthSpec);
+            boolean sideBySide = width >= ui.dp(600) && width > MeasureSpec.getSize(heightSpec);
+            setOrientation(sideBySide ? HORIZONTAL : VERTICAL);
+            LayoutParams body = (LayoutParams) getChildAt(0).getLayoutParams();
+            body.width = sideBySide ? 0 : FILL;
+            body.height = sideBySide ? FILL : 0;
+            LayoutParams dock = (LayoutParams) getChildAt(1).getLayoutParams();
+            dock.gravity = sideBySide ? Gravity.CENTER_VERTICAL : Gravity.CENTER_HORIZONTAL;
+            dock.width = sideBySide ? Math.min(ui.dp(416), Math.max(ui.dp(312), width / 2))
+                    : width > ui.dp(580) ? ui.dp(552) : FILL;
+            super.onMeasure(widthSpec, heightSpec);
+        }
+    }
+
+    void song(MusicCatalog.Song song) {
+        if (Objects.equals(displayedSong, song)) return;
+        boolean newTrack = song != null && (displayedSong == null || displayedSong.id() != song.id());
+        boolean showMini = displayedSong == null;
+        displayedSong = song;
+        mini.setVisibility(song == null ? View.GONE : View.VISIBLE);
+        if (song == null) { clearRhythm(); return; }
+        miniTitle.setText(song.title());
+        miniArtist.setText(song.artists());
+        title.setText(song.title());
+        artist.setText(song.artists());
+        album.setText(song.album());
+        album.setVisibility(song.album().isEmpty() ? View.GONE : View.VISIBLE);
+        covers.show(cover, song.cover(), R.drawable.ic_music_note);
+        covers.show(miniCover, song.cover(), R.drawable.ic_music_note);
+        if (newTrack) {
+            clearRhythm();
+            if (showMini && mini.isShown()) ui.enter(mini, 0, 8);
+            else if (miniTitle.isShown()) ui.enter(miniTitle, 6, 0);
+            if (artPage.isShown()) ui.enter(trackDetails, 0, 8);
+        }
+    }
+
+    void controls(boolean playing, boolean canSkip, int playbackMode, boolean liked, String sound, String status) {
+        int icon = playing ? R.drawable.ic_pause : R.drawable.ic_play;
+        String label = ui.context.getString(playing ? R.string.pause : R.string.play);
+        miniPlay.setImageResource(icon);
+        miniPlay.setContentDescription(label);
+        play.setImageResource(icon);
+        play.setContentDescription(label);
+        previous.setEnabled(canSkip);
+        next.setEnabled(canSkip);
+        miniNext.setEnabled(canSkip);
+        int[] modes = { R.drawable.ic_repeat, R.drawable.ic_repeat_one, R.drawable.ic_shuffle };
+        String[] modeLabels = { "列表循环", "单曲循环", "随机播放" };
+        mode.setImageResource(modes[playbackMode]);
+        mode.setContentDescription(modeLabels[playbackMode]);
+        favorite.setImageResource(liked ? R.drawable.ic_favorite : R.drawable.ic_favorite_outline);
+        favorite.setContentDescription(liked ? "取消喜欢" : "喜欢");
+        quality.setText(sound);
+        quality.setVisibility(sound.isEmpty() ? View.GONE : View.VISIBLE);
+        playerStatus.setText(status);
+        playerStatus.setVisibility(status.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    void time(long position, long duration, boolean canSeek) {
+        this.duration = Math.max(0, duration);
+        seek.setEnabled(canSeek && duration > 0);
+        int progress = duration <= 0 ? 0 : (int) Math.min(1000, Math.max(0, position * 1000d / duration));
+        if (!dragging) {
+            seek.setProgress(progress);
+            updateTime(elapsed, position);
+        }
+        updateTime(total, duration);
+        miniProgress.setProgress(progress);
+        if (lyricPage.getVisibility() == View.VISIBLE && lyrics.select(position) && following) centerLyric();
+    }
+
+    private long position(int progress) { return Math.round(duration * (progress / 1000d)); }
+
+    private static void updateTime(TextView view, long time) {
+        long seconds = Math.max(0, time) / 1000;
+        if (Long.valueOf(seconds).equals(view.getTag())) return;
+        view.setTag(seconds);
+        view.setText(MusicCatalog.clock(time));
+    }
+
+    boolean lyricsVisible() { return lyricPage.getVisibility() == View.VISIBLE; }
+
+    void showLyrics(boolean show) {
+        if (lyricsVisible() == show) return;
+        artPage.setVisibility(show ? View.GONE : View.VISIBLE);
+        lyricPage.setVisibility(show ? View.VISIBLE : View.GONE);
+        lyricToggle.setChecked(show);
+        if (view.isShown()) ui.enter(show ? lyricPage : artPage, show ? 12 : -12, 0);
+        if (show && following) lyricList.post(this::centerLyric);
+    }
+
+    void lyrics(List<Lyric> lines, String status, boolean failed) {
+        following = true;
+        lyrics.setLines(lines);
+        lyricLayout.scrollToPosition(0);
+        lyricStatus.setText(status);
+        lyricStatus.setVisibility(lines.isEmpty() ? View.VISIBLE : View.GONE);
+        lyricRetry.setVisibility(failed ? View.VISIBLE : View.GONE);
+        updateFollow();
+    }
+
+    private void centerLyric() {
+        if (lyrics.active >= 0) ui.scrollTo(lyricList, lyricLayout, lyrics.active, lyricList.getHeight() / 3);
+    }
+
+    private void updateFollow() { follow.setVisibility(following ? View.GONE : View.VISIBLE); }
+
+    void rhythmPreference(boolean enabled, boolean saving) {
+        rhythmToggle.setEnabled(true);
+        rhythmToggle.setChecked(enabled);
+        rhythmToggle.setEnabled(!saving);
+        fullRhythm.setVisibility(enabled ? View.VISIBLE : View.GONE);
+        miniRhythm.setVisibility(enabled ? View.VISIBLE : View.GONE);
+    }
+
+    void rhythmFrame(byte[] levels, boolean fullScreen) {
+        (fullScreen ? fullRhythm : miniRhythm).setLevels(levels);
+    }
+
+    void clearRhythm() {
+        fullRhythm.clear();
+        miniRhythm.clear();
+    }
+
+    record Lyric(long time, String text) {
+        private static final Pattern TIME = Pattern.compile("\\[(\\d{1,5}):(\\d{1,2})(?:[.:](\\d{1,3}))?]");
+        private static final Pattern OFFSET = Pattern.compile("(?im)^\\s*\\[offset:([+-]?\\d{1,8})]\\s*$");
+
+        static List<Lyric> parse(String lrc) {
+            Matcher offsetTag = OFFSET.matcher(lrc);
+            long offset = offsetTag.find() ? Long.parseLong(offsetTag.group(1)) : 0;
+            List<Lyric> timed = new ArrayList<>();
+            List<Lyric> untimed = new ArrayList<>();
+            for (String line : lrc.split("\\r?\\n")) {
+                List<Long> times = new ArrayList<>();
+                Matcher tags = TIME.matcher(line);
+                int end = 0;
+                while (tags.find() && line.substring(end, tags.start()).trim().isEmpty()) {
+                    String fraction = tags.group(3);
+                    long milliseconds = fraction == null ? 0 : Long.parseLong((fraction + "00").substring(0, 3));
+                    long base = Long.parseLong(tags.group(1)) * 60_000 + Long.parseLong(tags.group(2)) * 1000;
+                    times.add(Math.max(0, base + milliseconds - offset));
+                    end = tags.end();
+                }
+                String words = line.substring(end).trim();
+                if (words.isEmpty()) continue;
+                if (times.isEmpty() && !words.matches("\\[[A-Za-z]+:.*]")) untimed.add(new Lyric(-1, words));
+                for (long time : times) timed.add(new Lyric(time, words));
+            }
+            timed.sort(Comparator.comparingLong(Lyric::time));
+            return timed.isEmpty() ? untimed : timed;
+        }
+    }
+
+    private final class LyricAdapter extends RecyclerView.Adapter<LyricHolder> {
+        private final Actions actions;
+        private List<Lyric> lines = Collections.emptyList();
+        int active = -1;
+
+        LyricAdapter(Actions actions) { this.actions = actions; }
+
+        void setLines(List<Lyric> values) {
+            active = -1;
+            int previousCount = lines.size();
+            lines = Collections.emptyList();
+            if (previousCount > 0) notifyItemRangeRemoved(0, previousCount);
+            lines = values;
+            if (!values.isEmpty()) notifyItemRangeInserted(0, values.size());
+        }
+
+        boolean select(long position) {
+            if (lines.isEmpty() || lines.get(0).time < 0) return false;
+            int low = 0;
+            int high = lines.size();
+            while (low < high) {
+                int mid = (low + high) / 2;
+                if (lines.get(mid).time <= position) low = mid + 1;
+                else high = mid;
+            }
+            int current = low - 1;
+            if (current == active) return false;
+            int previous = active;
+            active = current;
+            if (previous >= 0) notifyItemChanged(previous);
+            if (active >= 0) notifyItemChanged(active);
+            return true;
+        }
+
+        @Override public int getItemCount() { return lines.size(); }
+
+        @Override public LyricHolder onCreateViewHolder(ViewGroup parent, int type) {
+            TextView line = ui.text("", 18, R.color.music_on_variant);
+            line.setLayoutParams(new RecyclerView.LayoutParams(FILL, WRAP));
+            line.setGravity(Gravity.CENTER);
+            line.setPadding(ui.dp(8), ui.dp(13), ui.dp(8), ui.dp(13));
+            LyricHolder holder = new LyricHolder(line);
+            ui.clickable(line, () -> {
+                int index = holder.getBindingAdapterPosition();
+                if (index != RecyclerView.NO_POSITION && lines.get(index).time >= 0) actions.seek(lines.get(index).time);
+            });
+            return holder;
+        }
+
+        @Override public void onBindViewHolder(LyricHolder holder, int position) {
+            Lyric line = lines.get(position);
+            holder.line.setText(line.text);
+            holder.line.setClickable(line.time >= 0);
+            holder.line.setTypeface(null, position == active ? Typeface.BOLD : Typeface.NORMAL);
+            holder.line.setTextColor(ui.color(position == active ? R.color.music_primary : R.color.music_on_variant));
+        }
+    }
+
+    private static final class LyricHolder extends RecyclerView.ViewHolder {
+        final TextView line;
+        LyricHolder(TextView line) { super(line); this.line = line; }
+    }
+
+}

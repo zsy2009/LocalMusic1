@@ -1,402 +1,1147 @@
 package org.musiccloud.android;
 
-import android.animation.ValueAnimator;
+import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
-import android.net.Uri;
-import android.net.http.SslError;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.InputType;
+import android.view.Gravity;
 import android.view.View;
-import android.view.ViewGroup;
-import android.webkit.JsPromptResult;
-import android.webkit.JsResult;
-import android.webkit.RenderProcessGoneDetail;
-import android.webkit.SslErrorHandler;
-import android.webkit.ValueCallback;
-import android.webkit.WebChromeClient;
-import android.webkit.WebResourceError;
-import android.webkit.WebResourceRequest;
-import android.webkit.WebResourceResponse;
-import android.webkit.WebSettings;
-import android.webkit.WebView;
-import android.webkit.WebViewClient;
-import android.widget.EditText;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.PopupMenu;
+import android.widget.Toast;
 
 import androidx.activity.OnBackPressedCallback;
+import androidx.annotation.OptIn;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
-import androidx.core.view.WindowInsetsControllerCompat;
-import androidx.webkit.WebSettingsCompat;
-import androidx.webkit.WebViewCompat;
-import androidx.webkit.WebViewFeature;
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.Player;
+import androidx.media3.common.util.UnstableApi;
+import androidx.media3.session.MediaController;
+import androidx.media3.session.SessionResult;
 
-import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import com.google.android.material.appbar.MaterialToolbar;
+import com.google.android.material.bottomnavigation.BottomNavigationView;
+import com.google.android.material.progressindicator.CircularProgressIndicator;
+import com.google.android.material.textfield.TextInputLayout;
 
-import org.json.JSONException;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 
-public final class MainActivity extends AppCompatActivity {
-    private static final String NATIVE_PUBLIC_IP_PATH = "/api/android/public-ip";
-    private static final String MOTION_PREFERENCE = "ui_effects";
-    private static final String THEME_PREFERENCE = "theme_color";
-    private static final String PAGE_ERROR = "请检查网络连接，然后重试。";
-    private static final String TLS_ERROR = "服务器证书验证失败，请稍后重试。";
-    private static final long PAGE_LOAD_TIMEOUT = 15_000;
-    private static final long RETRY_DELAY = 750;
-    private static final int MAX_PAGE_FAILURES = 2;
+import okhttp3.Response;
 
-    private final Handler ui = new Handler(Looper.getMainLooper());
-    private final Runnable pageTimeout = this::pageTimedOut;
-    private final Runnable pageRetry = this::retryPendingPage;
+import static org.musiccloud.android.MusicCloudApi.json;
+import static org.musiccloud.android.MusicCloudApi.text;
+import static org.musiccloud.android.NativeViews.FILL;
+import static org.musiccloud.android.NativeViews.WRAP;
 
+@OptIn(markerClass = UnstableApi.class)
+public final class MainActivity extends AppCompatActivity implements LibraryScreen.Actions, PlaybackScreen.Actions {
+    static final String[] QUALITY_KEYS = { "original", "hires", "lossless", "high", "standard" };
+    static final String[] QUALITY_NAMES = { "原声", "Hi-Res", "无损", "高品质", "标准" };
+    private static final long RHYTHM_INTERVAL_MS = 55;
+
+    final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService workers = Executors.newFixedThreadPool(4);
+    private final Runnable progress = this::updateProgress;
+    private final Runnable rhythmTick = this::readRhythm;
+    private final Bundle rhythmArguments = new Bundle();
+    private final Runnable searchDelay = () -> renderLibrary(true);
+    private final Runnable accountChanged = () -> main.post(this::checkAccount);
+    private final Map<Long, MusicCatalog.Song> byId = new HashMap<>();
+    private final Map<Long, MusicCatalog.Song> liked = new LinkedHashMap<>();
+    private final Set<Long> changingLikes = new HashSet<>();
+
+    MusicCloudApi api;
+    NativeViews ui;
+    NativeFiles files;
+    CoverImages covers;
+    JSONObject profile;
+    SharedPreferences prefs;
+    private MusicCloudApi.Account account;
+    private AppPages extras;
+    private AccountScreen settings;
+    private NativePlayer player;
+    private AppUpdates updates;
+    private NetworkChanges network;
     private FrameLayout root;
-    private ThemeColors theme;
-    private ConnectionScreens screens;
-    private WebFileActions webFiles;
-    private BrowserPlayback playback;
-    private NetworkChanges networkChanges;
-    private OnBackPressedCallback backNavigation;
-    private WebView player;
-    private View pageCover;
-    private boolean visible;
-    private boolean pageOpened;
-    private int pageFailures;
-    private String loadingPage;
-    private String retryUrl;
+    private LinearLayout home;
+    private BottomNavigationView navigation;
+    private FrameLayout pages;
+    private LibraryScreen library;
+    private PlaybackScreen playback;
+    private LibraryScreen.Group group = LibraryScreen.Group.SONGS;
+    private int tab = R.id.nav_library;
+    private String query = "";
+    private String folder;
+    private MusicCatalog.Playlist playlist;
+    private List<MusicCatalog.Song> songs = Collections.emptyList();
+    private List<MusicCatalog.Song> playlistSongs = Collections.emptyList();
+    private List<MusicCatalog.Playlist> playlists = Collections.emptyList();
+    private MusicCatalog.Song current;
+    private Selection pending;
+    private boolean shown;
+    private boolean playerOpen;
+    private boolean restorePlayerOpen;
+    private boolean lyricsOpen;
+    private boolean recoveringLogin;
+    private boolean connecting;
+    private boolean libraryLoaded;
+    private boolean restoreAttempted;
+    private boolean songsLoading;
+    private boolean favoritesLoading;
+    private boolean playlistsLoading;
+    private boolean playlistLoading;
+    private boolean lyricsRequested;
+    private String songsError = "";
+    private String favoritesError = "";
+    private String playlistsError = "";
+    private String playlistError = "";
+    private int playlistRequest;
+    private int favoriteRevision;
+    private int playlistRevision;
+    private int lyricRequest;
+    private int playerMode;
+    private float speed;
+    private boolean muted;
+    private boolean visualizer;
+    private boolean savingVisualizer;
+    private int visualizerRevision;
+    private boolean readingRhythm;
+    private int rhythmGeneration;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        root = new FrameLayout(this);
-        refreshTheme();
-        screens = new ConnectionScreens(this, this::motionEnabled, this::themeColor);
-        webFiles = new WebFileActions(this);
-        playback = new BrowserPlayback(this);
-        networkChanges = new NetworkChanges(this, ui, this::networkAvailable);
+        api = MusicCloudApi.get(this);
+        prefs = getSharedPreferences("native_preferences", MODE_PRIVATE);
+        String priorTheme = getPreferences(MODE_PRIVATE).getString("theme_color", ThemeColors.SYSTEM);
+        ui = new NativeViews(this, new ThemeColors(this, prefs.getString("theme", priorTheme)), this::motionRequested);
+        rhythmArguments.putBoolean(PlaybackService.SPECTRUM_ENABLED, true);
+        covers = new CoverImages(api);
+        files = new NativeFiles(this);
+        player = new NativePlayer(this, this::playbackChanged, this::playerConnected, this::playerDisconnected);
+        api.watchAccount(accountChanged);
+        network = new NetworkChanges(this, main, this::networkAvailable);
+        if (state != null) {
+            tab = state.getInt("tab", tab);
+            group = LibraryScreen.Group.values()[state.getInt("group")];
+            query = state.getString("query", "");
+            folder = state.getString("folder");
+            if (state.containsKey("playlistId")) {
+                playlist = new MusicCatalog.Playlist(state.getLong("playlistId"), state.getString("playlistName", "歌单"));
+            }
+            restorePlayerOpen = state.getBoolean("playerOpen");
+            lyricsOpen = state.getBoolean("lyricsOpen");
+        }
 
+        root = new FrameLayout(this);
+        root.setBackgroundColor(ui.color(R.color.music_surface));
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
-        WindowInsetsControllerCompat bars = WindowCompat.getInsetsController(getWindow(), root);
+        ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
+            Insets padding = insets.getInsets(WindowInsetsCompat.Type.systemBars()
+                    | WindowInsetsCompat.Type.displayCutout() | WindowInsetsCompat.Type.ime());
+            view.setPadding(padding.left, padding.top, padding.right, padding.bottom);
+            return WindowInsetsCompat.CONSUMED;
+        });
+        setContentView(root);
+        var bars = WindowCompat.getInsetsController(getWindow(), root);
         boolean light = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 != Configuration.UI_MODE_NIGHT_YES;
         bars.setAppearanceLightStatusBars(light);
         bars.setAppearanceLightNavigationBars(light);
-        ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
-            Insets inner = insets.getInsets(WindowInsetsCompat.Type.systemBars()
-                    | WindowInsetsCompat.Type.displayCutout() | WindowInsetsCompat.Type.ime());
-            view.setPadding(inner.left, inner.top, inner.right, inner.bottom);
-            return WindowInsetsCompat.CONSUMED;
-        });
-        setContentView(root);
-        backNavigation = new OnBackPressedCallback(true) {
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() {
-                WebView web = player;
-                if (web == null || pageCover != null) {
-                    leaveActivity();
-                    return;
+                if (playerOpen && playback != null && playback.lyricsVisible()) playback.showLyrics(false);
+                else if (playerOpen && home != null) open(false);
+                else if (!goBackFromLibrary()) {
+                    setEnabled(false);
+                    getOnBackPressedDispatcher().onBackPressed();
+                    setEnabled(true);
                 }
-                web.evaluateJavascript("typeof window.musicCloudAndroidBack === 'function' && window.musicCloudAndroidBack()", result -> {
-                    if (web == player && !"true".equals(result)) leaveActivity();
-                });
             }
-        };
-        getOnBackPressedDispatcher().addCallback(this, backNavigation);
-        showPlayer();
+        });
+        if (api.canRestore()) bootstrap(null, null);
+        else showLogin("");
+        updates = new AppUpdates(this, state);
+        updates.check();
     }
 
-    private void leaveActivity() {
-        backNavigation.setEnabled(false);
-        getOnBackPressedDispatcher().onBackPressed();
-        backNavigation.setEnabled(true);
-    }
-
-    private boolean motionEnabled() {
-        return getPreferences(MODE_PRIVATE).getBoolean(MOTION_PREFERENCE, false)
-                && ValueAnimator.areAnimatorsEnabled();
-    }
-
-    private void sendSystemMotionPreference(WebView web) {
-        web.evaluateJavascript("if (typeof window.musicCloudAndroidSetReducedMotion === 'function') "
-                + "window.musicCloudAndroidSetReducedMotion(" + !ValueAnimator.areAnimatorsEnabled() + ");", null);
-    }
-
-    private int themeColor(int role) {
-        return theme.color(role);
-    }
-
-    private void refreshTheme() {
-        theme = new ThemeColors(this, getPreferences(MODE_PRIVATE).getString(THEME_PREFERENCE, ThemeColors.SYSTEM));
-        int surface = themeColor(R.color.music_surface);
-        root.setBackgroundColor(surface);
-        if (pageCover != null) pageCover.setBackgroundColor(surface);
-        if (player != null) {
-            player.setBackgroundColor(surface);
-            player.evaluateJavascript("window.musicCloudAndroidSetSystemAccent?.("
-                    + JSONObject.quote(theme.systemAccent()) + ")", null);
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        updates.saveState(state);
+        state.putInt("tab", tab);
+        state.putInt("group", group.ordinal());
+        state.putString("query", query);
+        state.putString("folder", folder);
+        if (playlist != null) {
+            state.putLong("playlistId", playlist.id());
+            state.putString("playlistName", playlist.name());
         }
-    }
-
-    @Override protected void onResume() {
-        super.onResume();
-        refreshTheme();
-        if (player != null) sendSystemMotionPreference(player);
-        refreshPublicIp();
+        state.putBoolean("playerOpen", playerOpen || restorePlayerOpen);
+        state.putBoolean("lyricsOpen", playback != null && playback.lyricsVisible());
     }
 
     @Override protected void onStart() {
         super.onStart();
-        visible = true;
-        playback.setVisible(true);
-        if (retryUrl != null) {
-            ui.post(pageRetry);
-        } else if (loadingPage != null) {
-            trackPage(loadingPage);
+        shown = true;
+        if (account != null) player.connect();
+        if (settings != null) {
+            settings.refreshMotionSummary();
+            if (tab == R.id.nav_account) settings.refreshNetworkInfo();
         }
+        main.post(progress);
+        updateRhythmSampling();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        updates.resume();
+    }
+
+    @Override protected void onPause() {
+        updates.pause();
+        super.onPause();
     }
 
     @Override protected void onStop() {
-        visible = false;
-        ui.removeCallbacks(pageTimeout);
-        ui.removeCallbacks(pageRetry);
-        playback.setVisible(false);
+        shown = false;
+        main.removeCallbacks(progress);
+        stopRhythm();
         super.onStop();
     }
 
-    private void networkAvailable() {
-        if (!visible) return;
-        refreshPublicIp();
-        if (retryUrl != null) {
-            ui.removeCallbacks(pageRetry);
-            ui.post(pageRetry);
-        }
-    }
-
-    private void refreshPublicIp() {
-        if (player != null) player.evaluateJavascript("window.musicCloudAndroidRefreshIp?.()", null);
-    }
-
-    private void showPlayer() {
-        releasePlayer();
-        root.removeAllViews();
-        WebView web = new WebView(this);
-        player = web;
-        web.setBackgroundColor(themeColor(R.color.music_surface));
-        WebSettings config = web.getSettings();
-        config.setJavaScriptEnabled(true);
-        config.setDomStorageEnabled(true);
-        config.setAllowFileAccess(false);
-        config.setAllowContentAccess(false);
-        config.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        config.setMediaPlaybackRequiresUserGesture(false);
-        config.setUserAgentString(config.getUserAgentString() + " MusicCloudAndroid/3");
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
-            WebSettingsCompat.setAlgorithmicDarkeningAllowed(config, false);
-        }
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-            WebViewCompat.addWebMessageListener(web, "MusicCloudPlayback", Collections.singleton(MusicCloudEndpoint.ORIGIN),
-                    (view, message, origin, mainFrame, reply) -> {
-                        if (view != player || !mainFrame || !MusicCloudEndpoint.matches(origin) || message.getData() == null) return;
-                        try {
-                            playback.message(message.getData(), reply);
-                        } catch (JSONException ignored) { }
-                    });
-            WebViewCompat.addWebMessageListener(web, "MusicCloudNative", Collections.singleton(MusicCloudEndpoint.ORIGIN),
-                    (view, message, origin, mainFrame, reply) -> {
-                        if (view != player || !mainFrame || !MusicCloudEndpoint.matches(origin)) return;
-                        try {
-                            JSONObject action = new JSONObject(message.getData());
-                            if ("ui-effects".equals(action.optString("type"))) {
-                                if (action.opt("enabled") instanceof Boolean enabled) {
-                                    getPreferences(MODE_PRIVATE).edit().putBoolean(MOTION_PREFERENCE, enabled).apply();
-                                    sendSystemMotionPreference(view);
-                                }
-                            } else if ("theme-color".equals(action.optString("type"))) {
-                                String choice = action.optString("choice");
-                                if (ThemeColors.validChoice(choice)) {
-                                    getPreferences(MODE_PRIVATE).edit().putString(THEME_PREFERENCE, choice).apply();
-                                    refreshTheme();
-                                }
-                            } else webFiles.message(action, reply);
-                        } catch (JSONException | NullPointerException error) {
-                            reply.postMessage("error");
-                        }
-                    });
-        }
-        web.setWebChromeClient(new WebChromeClient() {
-            @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> result, FileChooserParams params) {
-                return view == player && webFiles.chooseFile(result, params);
-            }
-
-            @Override public boolean onJsAlert(WebView view, String url, String message, JsResult result) {
-                new MaterialAlertDialogBuilder(MainActivity.this).setMessage(message)
-                        .setPositiveButton(android.R.string.ok, (dialog, which) -> result.confirm())
-                        .setOnCancelListener(dialog -> result.cancel()).show();
-                return true;
-            }
-
-            @Override public boolean onJsConfirm(WebView view, String url, String message, JsResult result) {
-                new MaterialAlertDialogBuilder(MainActivity.this).setMessage(message)
-                        .setPositiveButton(android.R.string.ok, (dialog, which) -> result.confirm())
-                        .setNegativeButton(android.R.string.cancel, (dialog, which) -> result.cancel())
-                        .setOnCancelListener(dialog -> result.cancel()).show();
-                return true;
-            }
-
-            @Override public boolean onJsPrompt(WebView view, String url, String message, String value, JsPromptResult result) {
-                EditText input = new EditText(MainActivity.this);
-                input.setText(value);
-                FrameLayout field = new FrameLayout(MainActivity.this);
-                int side = (int) (24 * getResources().getDisplayMetrics().density);
-                field.setPadding(side, 0, side, 0);
-                field.addView(input, new FrameLayout.LayoutParams(-1, -2));
-                new MaterialAlertDialogBuilder(MainActivity.this).setMessage(message).setView(field)
-                        .setPositiveButton(android.R.string.ok, (dialog, which) -> result.confirm(input.getText().toString()))
-                        .setNegativeButton(android.R.string.cancel, (dialog, which) -> result.cancel())
-                        .setOnCancelListener(dialog -> result.cancel()).show();
-                return true;
-            }
-        });
-        web.setWebViewClient(new WebViewClient() {
-            @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                Uri address = request.getUrl();
-                if (!request.isForMainFrame() && "GET".equals(request.getMethod())
-                        && NATIVE_PUBLIC_IP_PATH.equals(address.getEncodedPath()) && MusicCloudEndpoint.matches(address)) {
-                    return PublicIpLookup.response();
-                }
-                return null;
-            }
-
-            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                Uri address = request.getUrl();
-                return !MusicCloudEndpoint.matches(address) || "/.musiccloud/settings".equals(address.getPath());
-            }
-
-            @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
-                if (view != player) return;
-                webFiles.detach();
-                playback.detach();
-                if (retryUrl == null && MusicCloudEndpoint.matches(Uri.parse(url))) trackPage(url);
-            }
-
-            @Override public void onPageCommitVisible(WebView view, String url) {
-                if (view != player || retryUrl != null || !MusicCloudEndpoint.matches(Uri.parse(url))) return;
-                loadingPage = null;
-                ui.removeCallbacks(pageTimeout);
-                pageOpened = true;
-                pageFailures = 0;
-                revealPage();
-            }
-
-            @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (view != player || !request.isForMainFrame() || !MusicCloudEndpoint.matches(request.getUrl())) return;
-                if (error.getErrorCode() == ERROR_FAILED_SSL_HANDSHAKE) showConnectionError(TLS_ERROR);
-                else retryPage(view, request.getUrl());
-            }
-
-            @Override public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse error) {
-                if (request.isForMainFrame() && error.getStatusCode() >= 500) retryPage(view, request.getUrl());
-            }
-
-            @Override public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
-                handler.cancel();
-                if (error.getUrl() != null && MusicCloudEndpoint.matches(Uri.parse(error.getUrl()))) {
-                    ui.post(() -> { if (view == player) showConnectionError(TLS_ERROR); });
-                }
-            }
-
-            @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
-                if (view == player) showConnectionError("页面已关闭，请点「重试」。");
-                return true;
-            }
-        });
-        root.addView(web, new FrameLayout.LayoutParams(-1, -1));
-        coverPage();
-        openPage(MusicCloudEndpoint.ORIGIN + "/");
-    }
-
-    private void openPage(String url) {
-        trackPage(url);
-        player.loadUrl(url);
-    }
-
-    private void trackPage(String url) {
-        loadingPage = url;
-        ui.removeCallbacks(pageTimeout);
-        if (visible) ui.postDelayed(pageTimeout, PAGE_LOAD_TIMEOUT);
-    }
-
-    private void pageTimedOut() {
-        if (player != null && loadingPage != null) retryPage(player, Uri.parse(loadingPage));
-    }
-
-    private void retryPage(WebView web, Uri url) {
-        if (web != player || retryUrl != null || !MusicCloudEndpoint.matches(url)) return;
-        loadingPage = null;
-        ui.removeCallbacks(pageTimeout);
-        if (++pageFailures >= MAX_PAGE_FAILURES) {
-            showConnectionError(PAGE_ERROR);
-            return;
-        }
-        retryUrl = url.toString();
-        web.stopLoading();
-        coverPage();
-        if (visible) ui.postDelayed(pageRetry, RETRY_DELAY);
-    }
-
-    private void retryPendingPage() {
-        if (!visible || player == null || retryUrl == null) return;
-        String url = retryUrl;
-        retryUrl = null;
-        openPage(url);
-    }
-
-    private void coverPage() {
-        if (pageCover != null) return;
-        pageCover = screens.loading(pageOpened);
-        player.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        root.addView(pageCover, new FrameLayout.LayoutParams(-1, -1));
-    }
-
-    private void revealPage() {
-        if (pageCover == null) return;
-        root.removeView(pageCover);
-        pageCover = null;
-        if (player != null) player.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
-    }
-
-    private void showConnectionError(String error) {
-        releasePlayer();
-        root.removeAllViews();
-        root.addView(screens.unavailable(error, this::showPlayer), new FrameLayout.LayoutParams(-1, -1));
-    }
-
-    private void releasePlayer() {
-        ui.removeCallbacks(pageTimeout);
-        ui.removeCallbacks(pageRetry);
-        loadingPage = null;
-        retryUrl = null;
-        pageFailures = 0;
-        pageOpened = false;
-        revealPage();
-        if (player != null) {
-            webFiles.detach();
-            playback.detach();
-            WebView old = player;
-            player = null;
-            if (old.getParent() instanceof ViewGroup parent) parent.removeView(old);
-            old.destroy();
-        }
-    }
-
     @Override protected void onDestroy() {
-        networkChanges.close();
-        releasePlayer();
-        webFiles.close();
+        updates.close();
+        api.unwatchAccount(accountChanged);
+        network.close();
+        stopRhythm();
+        player.close();
+        workers.shutdownNow();
+        covers.close();
+        main.removeCallbacksAndMessages(null);
         super.onDestroy();
     }
+
+    private void networkAvailable() {
+        api.networkChanged();
+        if (!shown) return;
+        if (recoveringLogin) bootstrap(null, null);
+        if (account != null) {
+            player.connect();
+            if (!libraryLoaded && !songsLoading && !songsError.isEmpty()) fetchSongs();
+            if (settings != null && tab == R.id.nav_account) settings.refreshNetworkInfo();
+        }
+    }
+
+    private void checkAccount() {
+        if (account != null && account != api.activeAccount() && !isDestroyed()) endSession("请重新登录。");
+    }
+
+    private void showLogin(String message) {
+        LinearLayout outer = ui.column();
+        outer.setGravity(Gravity.CENTER);
+        outer.setPadding(ui.dp(24), ui.dp(24), ui.dp(24), ui.dp(24));
+        outer.setFocusableInTouchMode(true);
+        LinearLayout card = ui.column();
+        card.setBackground(ui.surface(R.color.music_surface_low, 24));
+        card.setPadding(ui.dp(22), ui.dp(24), ui.dp(22), ui.dp(20));
+        var logo = ui.cover(16);
+        logo.setImageResource(R.drawable.musiccloud_launcher_note);
+        logo.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+        card.addView(logo, new LinearLayout.LayoutParams(ui.dp(52), ui.dp(52)));
+        ui.add(card, ui.title("MusicCloud", 30), 14);
+        TextInputLayout username = ui.field(getString(R.string.username), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,
+                prefs.getString("username", ""));
+        TextInputLayout password = ui.field(getString(R.string.password), NativeViews.PASSWORD, "");
+        username.getEditText().setAutofillHints(View.AUTOFILL_HINT_USERNAME);
+        username.getEditText().setImeOptions(EditorInfo.IME_ACTION_NEXT);
+        password.getEditText().setAutofillHints(View.AUTOFILL_HINT_PASSWORD);
+        password.getEditText().setImeOptions(EditorInfo.IME_ACTION_DONE);
+        var error = ui.text(message, 14, R.color.music_error);
+        Runnable submit = () -> {
+            String name = NativeViews.value(username).trim();
+            String secret = NativeViews.value(password);
+            username.setError(name.isEmpty() ? "请输入用户名" : null);
+            password.setError(secret.isEmpty() ? "请输入密码" : null);
+            if (name.isEmpty() || secret.isEmpty()) return;
+            hideKeyboard();
+            bootstrap(name, secret);
+        };
+        password.getEditText().setOnEditorActionListener((view, id, event) -> {
+            if (id != EditorInfo.IME_ACTION_DONE) return false;
+            submit.run();
+            return true;
+        });
+        ui.add(card, username, 22);
+        ui.add(card, password, 10);
+        ui.add(card, ui.button(getString(R.string.login), submit), 12);
+        if (!message.isEmpty()) ui.add(card, error, 8);
+        outer.addView(card, new LinearLayout.LayoutParams(contentWidth(440), WRAP));
+        replaceRoot(ui.scroll(outer));
+    }
+
+    private int contentWidth(int cap) {
+        return Math.min(ui.dp(cap), Math.max(ui.dp(160), root.getWidth() > 0 ? root.getWidth() - ui.dp(48)
+                : getResources().getDisplayMetrics().widthPixels - ui.dp(48)));
+    }
+
+    private void bootstrap(String username, String password) {
+        if (connecting) return;
+        connecting = true;
+        recoveringLogin = false;
+        LinearLayout status = ui.column();
+        status.setGravity(Gravity.CENTER);
+        CircularProgressIndicator spinner = new CircularProgressIndicator(this);
+        spinner.setIndeterminate(true);
+        status.addView(spinner);
+        var label = ui.text(username == null ? "正在恢复登录…" : "正在登录…", 16, R.color.music_on_variant);
+        label.setGravity(Gravity.CENTER);
+        ui.add(status, label, 14);
+        replaceRoot(status);
+        if (username != null) prefs.edit().putString("username", username).apply();
+        workers.execute(() -> {
+            try {
+                MusicCloudApi.Account owner = username == null ? api.restore() : api.signIn(username, password);
+                JSONObject user = api.get(owner, "/api/users/me");
+                main.post(() -> {
+                    connecting = false;
+                    if (isDestroyed() || owner != api.activeAccount()) return;
+                    account = owner;
+                    profile = user;
+                    showHome();
+                });
+            } catch (Exception failure) {
+                main.post(() -> {
+                    connecting = false;
+                    if (isDestroyed()) return;
+                    if (api.canRestore()) showConnectionError(MusicCloudApi.describe(failure));
+                    else showLogin(failure instanceof MusicCloudApi.SessionExpired && username == null ? "" : MusicCloudApi.describe(failure));
+                });
+            }
+        });
+    }
+
+    private void showConnectionError(String message) {
+        recoveringLogin = true;
+        LinearLayout pane = ui.column();
+        pane.setGravity(Gravity.CENTER);
+        pane.setPadding(ui.dp(30), 0, ui.dp(30), 0);
+        var label = ui.text(message, 16, R.color.music_on_variant);
+        label.setGravity(Gravity.CENTER);
+        pane.addView(label, new LinearLayout.LayoutParams(FILL, WRAP));
+        ui.add(pane, ui.button("重试", () -> bootstrap(null, null)), 12);
+        ui.add(pane, ui.textButton("重新登录", this::signOut), 4);
+        replaceRoot(pane);
+    }
+
+    private void replaceRoot(View view) {
+        root.removeAllViews();
+        root.addView(view, new FrameLayout.LayoutParams(FILL, FILL));
+        ViewCompat.requestApplyInsets(root);
+    }
+
+    private void showHome() {
+        playerMode = Math.max(0, Math.min(2, prefs.getInt("mode", 0)));
+        speed = prefs.getFloat("speed", 1f);
+        muted = prefs.getBoolean("muted", false);
+        visualizer = profile.optBoolean("VisualizerEnabled", true);
+        extras = new AppPages(this);
+        settings = new AccountScreen(this, extras);
+        library = new LibraryScreen(ui, covers, this, this::refreshVisible);
+        playback = new PlaybackScreen(ui, covers, this);
+        playback.showLyrics(lyricsOpen);
+        home = ui.column();
+        MaterialToolbar toolbar = new MaterialToolbar(this);
+        toolbar.setTitle(R.string.app_name);
+        toolbar.setTitleTextAppearance(this, com.google.android.material.R.style.TextAppearance_Material3_TitleMedium);
+        toolbar.setTitleTextColor(ui.color(R.color.music_on_surface));
+        toolbar.getMenu().add(R.string.refresh).setIcon(R.drawable.ic_refresh)
+                .setOnMenuItemClickListener(item -> { refreshVisible(); return true; })
+                .setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_IF_ROOM);
+        home.addView(toolbar, new LinearLayout.LayoutParams(FILL, ui.dp(48)));
+        pages = new FrameLayout(this);
+        pages.addView(library.view, new FrameLayout.LayoutParams(FILL, FILL));
+        pages.addView(settings.view, new FrameLayout.LayoutParams(FILL, FILL));
+        home.addView(pages, new LinearLayout.LayoutParams(FILL, 0, 1));
+        LinearLayout.LayoutParams miniParams = new LinearLayout.LayoutParams(FILL, WRAP);
+        miniParams.setMargins(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(5));
+        home.addView(playback.mini, miniParams);
+
+        navigation = new BottomNavigationView(this);
+        navigation.setBackgroundColor(ui.color(R.color.music_surface));
+        navigation.setElevation(0);
+        navigation.setItemActiveIndicatorColor(ColorStateList.valueOf(ui.color(R.color.music_primary_container)));
+        navigation.setItemTextColor(ColorStateList.valueOf(ui.color(R.color.music_on_surface)));
+        navigation.setItemIconTintList(ColorStateList.valueOf(ui.color(R.color.music_on_surface)));
+        navigation.getMenu().add(0, R.id.nav_library, 0, R.string.library).setIcon(R.drawable.ic_library);
+        navigation.getMenu().add(0, R.id.nav_favorites, 1, R.string.favorites).setIcon(R.drawable.ic_favorite);
+        navigation.getMenu().add(0, R.id.nav_account, 2, R.string.account).setIcon(R.drawable.ic_person);
+        home.addView(navigation, new LinearLayout.LayoutParams(FILL, WRAP));
+        replaceRoot(home);
+        playback.view.setVisibility(View.GONE);
+        root.addView(playback.view, new FrameLayout.LayoutParams(FILL, FILL));
+        navigation.setSelectedItemId(tab);
+        navigation.setOnItemSelectedListener(item -> {
+            selectTab(item.getItemId());
+            return true;
+        });
+        navigation.setOnItemReselectedListener(item -> { if (item.getItemId() == R.id.nav_library) back(); });
+        selectTab(tab);
+        syncVisualizerViews();
+        fetchSongs();
+        fetchFavorites();
+        fetchPlaylists();
+        if (playlist != null) fetchPlaylist();
+        player.connect();
+    }
+
+    private void selectTab(int selected) {
+        boolean changed = selected != tab;
+        if (changed) {
+            main.removeCallbacks(searchDelay);
+            library.hideKeyboard();
+            query = "";
+        }
+        tab = selected;
+        boolean mine = tab == R.id.nav_account;
+        settings.view.setVisibility(mine ? View.VISIBLE : View.GONE);
+        library.view.setVisibility(mine ? View.GONE : View.VISIBLE);
+        if (mine) settings.refreshNetworkInfo();
+        else renderLibrary(false);
+        if (changed) ui.enter(mine ? settings.view : library.view, 0, 8);
+    }
+
+    private void refreshVisible() {
+        if (tab == R.id.nav_account) {
+            refreshProfile();
+        } else if (tab == R.id.nav_favorites) fetchFavorites();
+        else if (playlist != null) fetchPlaylist();
+        else if (group == LibraryScreen.Group.PLAYLISTS) fetchPlaylists();
+        else fetchSongs();
+    }
+
+    private void fetchSongs() {
+        if (songsLoading) return;
+        songsLoading = true;
+        songsError = "";
+        renderLibrary(false);
+        request(owner -> MusicCatalog.songs(api.list(owner, "/api/songs")), result -> {
+            songsLoading = false;
+            libraryLoaded = true;
+            songs = result;
+            byId.clear();
+            for (MusicCatalog.Song song : result) byId.put(song.id(), song);
+            renderLibrary(false);
+            maybeRestore();
+        }, message -> { songsLoading = false; songsError = message; renderLibrary(false); });
+    }
+
+    private void fetchFavorites() {
+        if (favoritesLoading) return;
+        favoritesLoading = true;
+        favoritesError = "";
+        int revision = favoriteRevision;
+        renderLibrary(false);
+        request(owner -> MusicCatalog.songs(api.list(owner, "/api/favorites")), result -> {
+            favoritesLoading = false;
+            if (revision != favoriteRevision) { fetchFavorites(); return; }
+            liked.clear();
+            for (MusicCatalog.Song song : result) liked.put(song.id(), song);
+            renderLibrary(false);
+            updateControls();
+        }, message -> { favoritesLoading = false; favoritesError = message; renderLibrary(false); });
+    }
+
+    private void fetchPlaylists() {
+        if (playlistsLoading) return;
+        playlistsLoading = true;
+        playlistsError = "";
+        int revision = playlistRevision;
+        renderLibrary(false);
+        request(owner -> MusicCatalog.playlists(api.list(owner, "/api/playlists")), result -> {
+            playlistsLoading = false;
+            if (revision != playlistRevision) { fetchPlaylists(); return; }
+            playlists = result;
+            renderLibrary(false);
+        }, message -> { playlistsLoading = false; playlistsError = message; renderLibrary(false); });
+    }
+
+    private void fetchPlaylist() {
+        if (playlist == null) return;
+        long id = playlist.id();
+        int request = ++playlistRequest;
+        playlistLoading = true;
+        playlistError = "";
+        renderLibrary(false);
+        request(owner -> MusicCatalog.songs(api.list(owner, "/api/playlists/" + id + "/songs")), result -> {
+            if (request != playlistRequest) return;
+            playlistLoading = false;
+            playlistSongs = result;
+            renderLibrary(false);
+        }, message -> {
+            if (request != playlistRequest) return;
+            playlistLoading = false;
+            playlistError = message;
+            renderLibrary(false);
+        });
+    }
+
+    private void renderLibrary(boolean reset) {
+        if (library == null || tab == R.id.nav_account) return;
+        String filter = query.trim().toLowerCase(Locale.ROOT);
+        boolean favorites = tab == R.id.nav_favorites;
+        boolean nested = !favorites && (folder != null || playlist != null);
+        String heading = favorites ? "喜欢的音乐" : "曲库";
+        String error;
+        boolean busy;
+        List<LibraryScreen.Row> rows = new ArrayList<>();
+        if (favorites) {
+            addSongRows(rows, liked.values(), filter);
+            busy = favoritesLoading;
+            error = favoritesError;
+        } else if (playlist != null) {
+            heading = playlist.name();
+            addSongRows(rows, playlistSongs, filter);
+            busy = playlistLoading;
+            error = playlistError;
+        } else if (group == LibraryScreen.Group.PLAYLISTS && filter.isEmpty()) {
+            for (MusicCatalog.Playlist list : playlists) rows.add(LibraryScreen.Row.playlist(list));
+            busy = playlistsLoading;
+            error = playlistsError;
+        } else if (group == LibraryScreen.Group.FOLDERS && folder == null && filter.isEmpty()) {
+            Map<String, Integer> folders = new java.util.TreeMap<>(java.text.Collator.getInstance(Locale.getDefault()));
+            for (MusicCatalog.Song song : songs) folders.merge(song.folder(), 1, Integer::sum);
+            folders.forEach((name, count) -> rows.add(LibraryScreen.Row.folder(name, count)));
+            busy = songsLoading;
+            error = songsError;
+        } else {
+            if (folder != null) heading = folder.isEmpty() ? "未分组" : folder;
+            for (MusicCatalog.Song song : songs) {
+                if ((folder == null || folder.equals(song.folder())) && song.matches(filter)) addSongRow(rows, song);
+            }
+            busy = songsLoading;
+            error = songsError;
+        }
+        String message = busy ? "正在加载…" : !error.isEmpty() ? error : !filter.isEmpty() ? "没有找到匹配的歌曲"
+                : favorites ? "还没有喜欢的歌曲" : group == LibraryScreen.Group.PLAYLISTS && !nested ? "还没有歌单" : "这里没有歌曲";
+        library.show(heading, query, group, !favorites && !nested, nested || !query.isEmpty(), current != null,
+                !favorites && !nested && group == LibraryScreen.Group.PLAYLISTS && filter.isEmpty(), rows, message, busy,
+                !error.isEmpty(), reset);
+    }
+
+    private void addSongRows(List<LibraryScreen.Row> rows, Iterable<MusicCatalog.Song> source, String filter) {
+        for (MusicCatalog.Song song : source) if (song.matches(filter)) addSongRow(rows, song);
+    }
+
+    private void addSongRow(List<LibraryScreen.Row> rows, MusicCatalog.Song song) {
+        MusicCatalog.Song updated = byId.getOrDefault(song.id(), song);
+        rows.add(LibraryScreen.Row.song(updated, liked.containsKey(song.id()), current != null && current.id() == song.id()));
+    }
+
+    @Override public void search(String value) {
+        query = value;
+        main.removeCallbacks(searchDelay);
+        main.postDelayed(searchDelay, 140);
+    }
+
+    @Override public void group(LibraryScreen.Group value) {
+        group = value;
+        folder = null;
+        playlist = null;
+        ++playlistRequest;
+        query = "";
+        library.animateNavigation(true);
+        renderLibrary(true);
+    }
+
+    @Override public void back() { goBackFromLibrary(); }
+
+    private boolean goBackFromLibrary() {
+        if (home == null) return false;
+        if (tab == R.id.nav_account) { navigation.setSelectedItemId(R.id.nav_library); return true; }
+        boolean leavingGroup = query.isEmpty();
+        if (!query.isEmpty()) query = "";
+        else if (tab == R.id.nav_favorites) { navigation.setSelectedItemId(R.id.nav_library); return true; }
+        else if (folder != null) folder = null;
+        else if (playlist != null) { playlist = null; ++playlistRequest; }
+        else if (group != LibraryScreen.Group.SONGS) group = LibraryScreen.Group.SONGS;
+        else return false;
+        library.hideKeyboard();
+        if (leavingGroup) library.animateNavigation(false);
+        renderLibrary(true);
+        return true;
+    }
+
+    @Override public void open(LibraryScreen.Row row) {
+        library.hideKeyboard();
+        if (row.song() != null) {
+            List<MusicCatalog.Song> queue = library.visibleSongs();
+            playSelection(queue, row.song().id(), true);
+        } else if (row.playlist() != null) {
+            playlist = row.playlist();
+            playlistSongs = Collections.emptyList();
+            library.animateNavigation(true);
+            fetchPlaylist();
+        } else {
+            folder = row.folder();
+            library.animateNavigation(true);
+            renderLibrary(true);
+        }
+    }
+
+    @Override public void locate() {
+        if (current == null) return;
+        open(false);
+        boolean alreadyInLibrary = tab == R.id.nav_library;
+        if (!alreadyInLibrary) navigation.setSelectedItemId(R.id.nav_library);
+        library.hideKeyboard();
+        boolean visible = alreadyInLibrary && library.containsSong(current.id());
+        if (!visible || (tab == R.id.nav_library && group == LibraryScreen.Group.PLAYLISTS && playlist == null)) {
+            query = "";
+            playlist = null;
+            ++playlistRequest;
+            folder = current.folder().isEmpty() ? null : current.folder();
+            group = folder == null ? LibraryScreen.Group.SONGS : LibraryScreen.Group.FOLDERS;
+        }
+        library.reveal(current.id());
+        renderLibrary(false);
+    }
+
+    @Override public void more(View anchor, LibraryScreen.Row row) {
+        if (row.song() == null) {
+            if (row.playlist() != null) extras.deletePlaylist(row.playlist());
+            return;
+        }
+        MusicCatalog.Song song = row.song();
+        PopupMenu menu = new PopupMenu(this, anchor);
+        action(menu, liked.containsKey(song.id()) ? "取消喜欢" : "喜欢", () -> toggleFavorite(song));
+        action(menu, "加入歌单", () -> extras.addToPlaylist(song));
+        action(menu, "歌曲信息", () -> extras.songInfo(song));
+        if (isAdmin()) action(menu, "自定义封面和歌词", () -> extras.customAssets(song));
+        menu.show();
+    }
+
+    @Override public void newPlaylist() { extras.newPlaylist(null); }
+
+    void playlistsChanged(long playlistId) {
+        playlistRevision++;
+        fetchPlaylists();
+        if (playlist != null && playlist.id() == playlistId) fetchPlaylist();
+    }
+
+    void playlistDeleted(long playlistId) {
+        if (playlist != null && playlist.id() == playlistId) { playlist = null; ++playlistRequest; }
+        playlistsChanged(playlistId);
+    }
+
+    private void playSelection(List<MusicCatalog.Song> queue, long id, boolean play) {
+        int index = 0;
+        while (index < queue.size() && queue.get(index).id() != id) index++;
+        if (index == queue.size()) return;
+        restoreAttempted = true;
+        pending = new Selection(queue, index, play);
+        if (player.controller() == null) player.connect();
+        else applySelection();
+    }
+
+    private void applySelection() {
+        if (pending == null) return;
+        Selection choice = pending;
+        pending = null;
+        String quality = preferredQuality();
+        List<MediaItem> items = new ArrayList<>(choice.queue.size());
+        for (MusicCatalog.Song song : choice.queue) items.add(song.mediaItem(quality));
+        player.controller().setVolume(muted ? 0f : 1f);
+        player.play(items, choice.index, 0, choice.play, playerMode, speed);
+    }
+
+    private void playerConnected() {
+        if (pending != null) applySelection();
+        else maybeRestore();
+    }
+
+    private void playerDisconnected() {
+        stopRhythm();
+        if (shown && account != null) notify("播放服务连接失败。请再次点选歌曲。");
+        updateControls();
+    }
+
+    private void maybeRestore() {
+        MediaController controller = player.controller();
+        if (restoreAttempted || !libraryLoaded || controller == null || profile == null) return;
+        restoreAttempted = true;
+        if (controller.getCurrentMediaItem() != null) return;
+        MusicCatalog.Song last = byId.get(profile.optLong("LastSongID"));
+        if (last == null) { restorePlayerOpen = false; return; }
+        List<MusicCatalog.Song> queue = new ArrayList<>();
+        for (MusicCatalog.Song song : songs) if (song.folder().equals(last.folder())) queue.add(song);
+        if (tab == R.id.nav_library && query.isEmpty() && playlist == null && folder == null && group == LibraryScreen.Group.SONGS) {
+            library.reveal(last.id());
+        }
+        playSelection(queue, last.id(), false);
+    }
+
+    private void playbackChanged() {
+        if (account == null || playback == null) return;
+        MediaController controller = player.controller();
+        MediaItem item = controller == null ? null : controller.getCurrentMediaItem();
+        MusicCatalog.Song song = item == null ? null : selectedSong(item);
+        long previous = current == null ? 0 : current.id();
+        current = song;
+        if (song == null) open(false);
+        playback.song(song);
+        long id = song == null ? 0 : song.id();
+        if (id != previous) {
+            lyricsRequested = false;
+            ++lyricRequest;
+            playback.lyrics(Collections.emptyList(), "正在加载歌词…", false);
+            if (!playerOpen && id > 0 && tab == R.id.nav_library && library.containsSong(id)) library.reveal(id);
+            renderLibrary(false);
+        }
+        if (song != null && (playerOpen || restorePlayerOpen)) {
+            restorePlayerOpen = false;
+            open(true);
+        }
+        updateControls();
+    }
+
+    private MusicCatalog.Song selectedSong(MediaItem item) {
+        long id = Long.parseLong(item.mediaId);
+        MusicCatalog.Song song = byId.get(id);
+        if (song != null) return song;
+        var data = item.mediaMetadata;
+        return new MusicCatalog.Song(id, data.title == null ? "未知歌曲" : data.title.toString(),
+                data.artist == null ? "未知歌手" : data.artist.toString(), data.albumTitle == null ? "" : data.albumTitle.toString(),
+                "", data.artworkUri == null ? "" : data.artworkUri.toString(), 0, false, false);
+    }
+
+    @Override public void open(boolean open) {
+        if (home == null) return;
+        if (open && current == null) return;
+        boolean changed = playerOpen != open || (open && playback.view.getVisibility() != View.VISIBLE);
+        playerOpen = open;
+        home.setVisibility(open ? View.GONE : View.VISIBLE);
+        playback.view.setVisibility(open ? View.VISIBLE : View.GONE);
+        if (changed) {
+            playback.clearRhythm();
+            if (open) {
+                library.hideKeyboard();
+                ui.enter(playback.view, 0, 20);
+            } else {
+                NativeViews.resetMotion(playback.view);
+                ui.enter(home, 0, -8);
+            }
+        }
+        if (open) fetchLyrics();
+    }
+
+    private void fetchLyrics() {
+        if (current == null || lyricsRequested) return;
+        lyricsRequested = true;
+        int sequence = ++lyricRequest;
+        long id = current.id();
+        request(owner -> PlaybackScreen.Lyric.parse(text(api.get(owner, "/api/lyrics/" + id), "lyrics")), lines -> {
+            if (sequence == lyricRequest) playback.lyrics(lines, "暂无歌词", false);
+        }, message -> {
+            if (sequence == lyricRequest) playback.lyrics(Collections.emptyList(), message, true);
+        });
+    }
+
+    @Override public void retryLyrics() { lyricsRequested = false; fetchLyrics(); }
+
+    private void updateControls() {
+        if (playback == null) return;
+        updateRhythmSampling();
+        MediaController controller = player.controller();
+        if (controller == null) return;
+        String quality = player.quality();
+        var failure = controller.getPlayerError();
+        String status = failure != null ? playbackError(failure) : controller.getPlaybackState() == Player.STATE_BUFFERING ? "正在缓冲…" : "";
+        playback.controls(controller.getPlayWhenReady() && failure == null && controller.getPlaybackState() != Player.STATE_ENDED,
+                controller.getMediaItemCount() > 1, playerMode, current != null && liked.containsKey(current.id()),
+                quality.isEmpty() ? "" : qualityLabel(quality), status);
+    }
+
+    private static String playbackError(androidx.media3.common.PlaybackException failure) {
+        int status = PlaybackService.httpStatus(failure);
+        if (status == 403) return "当前账号无法播放这首歌曲。";
+        if (status == 404) return "歌曲文件不可用。";
+        if (PlaybackService.canRetry(failure)) return "播放连接中断，正在重试…";
+        return "播放失败，点播放重试。";
+    }
+
+    private void updateProgress() {
+        MediaController controller = player.controller();
+        if (playback != null && controller != null && current != null) {
+            long duration = NativePlayer.duration(controller);
+            playback.time(controller.getCurrentPosition(), duration == 0 ? current.durationMs() : duration,
+                    controller.isCurrentMediaItemSeekable());
+        }
+        if (shown) main.postDelayed(progress, playerOpen ? 200 : 300);
+    }
+
+    private void updateRhythmSampling() {
+        MediaController controller = player.controller();
+        boolean active = shown && visualizer && !muted && playback != null && current != null && controller != null
+                && controller.isPlaying() && controller.isSessionCommandAvailable(PlaybackService.SPECTRUM);
+        if (active == readingRhythm) return;
+        if (active) {
+            readingRhythm = true;
+            main.post(rhythmTick);
+        } else stopRhythm();
+    }
+
+    private void readRhythm() {
+        int generation = rhythmGeneration;
+        if (!player.command(PlaybackService.SPECTRUM, rhythmArguments, result -> {
+            if (!readingRhythm || generation != rhythmGeneration) return;
+            if (result.resultCode != SessionResult.RESULT_SUCCESS) {
+                stopRhythm();
+                return;
+            }
+            byte[] levels = result.extras.getByteArray(PlaybackService.SPECTRUM_LEVELS);
+            if (levels != null) playback.rhythmFrame(levels, playerOpen);
+            main.postDelayed(rhythmTick, RHYTHM_INTERVAL_MS);
+        })) stopRhythm();
+    }
+
+    private void stopRhythm() {
+        if (playback != null) playback.clearRhythm();
+        if (!readingRhythm) return;
+        readingRhythm = false;
+        rhythmGeneration++;
+        main.removeCallbacks(rhythmTick);
+        player.command(PlaybackService.SPECTRUM, Bundle.EMPTY, result -> { });
+    }
+
+    @Override public void toggle() { player.toggle(); }
+    @Override public void skip(boolean next) { player.skip(next); }
+    @Override public void seek(long position) { player.seek(position); }
+
+    @Override public void mode() {
+        playerMode = (playerMode + 1) % 3;
+        prefs.edit().putInt("mode", playerMode).apply();
+        player.mode(playerMode);
+        updateControls();
+        notify(new String[] { "列表循环", "单曲循环", "随机播放" }[playerMode]);
+    }
+
+    @Override public void favorite() { if (current != null) toggleFavorite(current); }
+
+    private void toggleFavorite(MusicCatalog.Song song) {
+        if (!changingLikes.add(song.id())) return;
+        request(owner -> api.post(owner, "/api/favorites/" + song.id(), json()), result -> {
+            changingLikes.remove(song.id());
+            favoriteRevision++;
+            if (result.optBoolean("is_favorite")) liked.put(song.id(), song);
+            else liked.remove(song.id());
+            renderLibrary(false);
+            updateControls();
+        }, message -> { changingLikes.remove(song.id()); notify(message); });
+    }
+
+    @Override public void menu(View anchor) {
+        if (current == null) return;
+        MusicCatalog.Song song = current;
+        PopupMenu menu = new PopupMenu(this, anchor);
+        action(menu, getString(R.string.locate_track), this::locate);
+        action(menu, "加入歌单", () -> extras.addToPlaylist(song));
+        action(menu, "歌曲音质", () -> trackQuality(song));
+        action(menu, "播放速度", this::chooseSpeed);
+        action(menu, muted ? "取消静音" : "静音", () -> {
+            muted = !muted;
+            prefs.edit().putBoolean("muted", muted).apply();
+            if (player.controller() != null) player.controller().setVolume(muted ? 0f : 1f);
+            updateRhythmSampling();
+        });
+        String currentQuality = player.quality();
+        String downloadQuality = currentQuality.isEmpty() ? preferredQuality() : currentQuality;
+        action(menu, "下载歌曲", () -> saveFile(owner -> api.downloadSong(owner, song.id(), downloadQuality),
+                song.title(), true, Long.MAX_VALUE));
+        action(menu, "歌曲信息", () -> extras.songInfo(song));
+        if (isAdmin()) action(menu, "自定义封面和歌词", () -> extras.customAssets(song));
+        menu.show();
+    }
+
+    private void trackQuality(MusicCatalog.Song song) {
+        request(owner -> api.get(owner, "/api/song_info/" + song.id()), info -> {
+            if (current == null || current.id() != song.id()) return;
+            JSONArray available = info.optJSONArray("available_qualities");
+            List<String> options = new ArrayList<>();
+            options.add("original");
+            if (available != null) for (String key : QUALITY_KEYS) {
+                if (key.equals("original")) continue;
+                for (int i = 0; i < available.length(); i++) if (key.equals(available.optString(i))) { options.add(key); break; }
+            }
+            CharSequence[] labels = options.stream().map(MainActivity::qualityLabel).toArray(CharSequence[]::new);
+            ui.dialog("歌曲音质").setSingleChoiceItems(labels, options.indexOf(player.quality()), (dialog, selected) -> {
+                dialog.dismiss();
+                if (current == null || current.id() != song.id()) return;
+                Bundle args = new Bundle();
+                args.putString(PlaybackService.QUALITY, options.get(selected));
+                args.putString(PlaybackService.MEDIA_ID, Long.toString(song.id()));
+                player.command(PlaybackService.SET_QUALITY, args, result -> { });
+            }).setNegativeButton(android.R.string.cancel, null).show();
+        }, this::notify);
+    }
+
+    private void chooseSpeed() {
+        float[] values = { .5f, .75f, 1f, 1.25f, 1.5f, 1.75f, 2f };
+        String[] labels = { "0.5×", "0.75×", "1×", "1.25×", "1.5×", "1.75×", "2×" };
+        int selected = 2;
+        for (int i = 0; i < values.length; i++) if (values[i] == speed) selected = i;
+        ui.dialog("播放速度").setSingleChoiceItems(labels, selected, (dialog, index) -> {
+            speed = values[index];
+            prefs.edit().putFloat("speed", speed).apply();
+            if (player.controller() != null) player.controller().setPlaybackSpeed(speed);
+            dialog.dismiss();
+        }).setNegativeButton(android.R.string.cancel, null).show();
+    }
+
+    @Override public void queue() {
+        MediaController controller = player.controller();
+        if (controller == null || current == null) return;
+        String[] labels = new String[controller.getMediaItemCount()];
+        for (int i = 0; i < labels.length; i++) {
+            var item = controller.getMediaItemAt(i);
+            labels[i] = selectedSong(item).title();
+        }
+        ui.dialog("播放队列").setSingleChoiceItems(labels, controller.getCurrentMediaItemIndex(), (dialog, index) -> {
+            dialog.dismiss();
+            if (player.controller() == controller && index < controller.getMediaItemCount()) {
+                controller.seekToDefaultPosition(index);
+                controller.play();
+            }
+        }).setNegativeButton(android.R.string.cancel, null).show();
+    }
+
+    static void action(PopupMenu menu, String label, Runnable run) {
+        menu.getMenu().add(label).setOnMenuItemClickListener(item -> { run.run(); return true; });
+    }
+
+    static String qualityLabel(String value) {
+        for (int i = 0; i < QUALITY_KEYS.length; i++) if (QUALITY_KEYS[i].equals(value)) return QUALITY_NAMES[i];
+        return QUALITY_NAMES[0];
+    }
+
+    String preferredQuality() { return prefs.getString("quality", "original"); }
+
+    void setPreferredQuality(String quality) {
+        prefs.edit().putString("quality", quality).apply();
+        Bundle arguments = new Bundle();
+        arguments.putString(PlaybackService.QUALITY, quality);
+        arguments.putBoolean("preferred", true);
+        player.command(PlaybackService.SET_QUALITY, arguments, result -> { });
+    }
+
+    void saveFile(Work<Response> download, String name, boolean audio, long limit) {
+        MusicCloudApi.Account owner = account;
+        if (owner == null) return;
+        notify("正在下载…");
+        workers.execute(() -> {
+            try {
+                var file = NativeFiles.stage(download.run(owner), getCacheDir(), name, audio, limit);
+                main.post(() -> {
+                    if (isDestroyed() || account != owner || owner != api.activeAccount()) { file.file().delete(); return; }
+                    try {
+                        files.save(file.name(), file.mime(), target -> {
+                            if (target == null || account != owner) { file.file().delete(); return; }
+                            request(ignored -> {
+                                try { files.copy(file.file(), target); }
+                                finally { java.nio.file.Files.deleteIfExists(file.file().toPath()); }
+                                return null;
+                            }, ignored -> notify("文件已保存"));
+                        });
+                    } catch (android.content.ActivityNotFoundException unavailable) {
+                        file.file().delete();
+                        notify("系统文件选择器不可用。");
+                    }
+                });
+            } catch (Exception error) {
+                main.post(() -> { if (!isDestroyed() && account == owner) notify(MusicCloudApi.describe(error)); });
+            }
+        });
+    }
+
+    boolean motionRequested() {
+        return prefs.getBoolean("motion", getPreferences(MODE_PRIVATE).getBoolean("ui_effects", false));
+    }
+
+    void setMotionRequested(boolean enabled) {
+        prefs.edit().putBoolean("motion", enabled).apply();
+        if (!enabled && settings != null) NativeViews.resetMotion(settings.view);
+    }
+
+    @Override public void toggleVisualizer() { changeVisualizer(!visualizer); }
+
+    void changeVisualizer(boolean enabled) {
+        if (savingVisualizer || account == null || enabled == visualizer) return;
+        boolean previous = visualizer;
+        savingVisualizer = true;
+        visualizerRevision++;
+        visualizer = enabled;
+        syncVisualizerViews();
+        request(owner -> api.put(owner, "/api/users/me/visualizer", json("enabled", enabled)), result -> {
+            savingVisualizer = false;
+            visualizerRevision++;
+            visualizer = result.optBoolean("enabled", enabled);
+            syncVisualizerViews();
+        }, message -> {
+            savingVisualizer = false;
+            visualizerRevision++;
+            visualizer = previous;
+            syncVisualizerViews();
+            notify(message);
+        });
+    }
+
+    private void syncVisualizerViews() {
+        settings.visualizerPreference(visualizer, savingVisualizer);
+        playback.rhythmPreference(visualizer, savingVisualizer);
+        updateRhythmSampling();
+    }
+
+    void refreshProfile() {
+        int revision = visualizerRevision;
+        request(owner -> api.get(owner, "/api/users/me"), result -> {
+            profile = result;
+            if (!savingVisualizer && revision == visualizerRevision) {
+                visualizer = profile.optBoolean("VisualizerEnabled", true);
+                syncVisualizerViews();
+            }
+            settings.update();
+            if (tab == R.id.nav_account) settings.refreshNetworkInfo();
+        });
+    }
+
+    boolean isAdmin() { return profile != null && "Admin".equals(text(profile, "Role")); }
+
+    void syncLibrary() {
+        request(owner -> api.post(owner, "/api/library/scan", json()), result -> {
+            notify(text(result, "message"));
+            fetchSongs();
+        });
+    }
+
+    <T> void submit(androidx.appcompat.app.AlertDialog dialog, Work<T> work, Consumer<T> success) {
+        var submit = dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE);
+        submit.setEnabled(false);
+        request(work, result -> { dialog.dismiss(); success.accept(result); }, message -> {
+            submit.setEnabled(true);
+            notify(message);
+        });
+    }
+
+    void assetsChanged(MusicCatalog.Song song, JSONObject assets) {
+        MusicCatalog.Song original = byId.getOrDefault(song.id(), song);
+        String cover = assets.has("cover_path") ? text(assets, "cover_path") : original.cover();
+        MusicCatalog.Song updated = original.withAssets(cover, assets.optBoolean("has_custom_cover", original.customCover()),
+                assets.optBoolean("has_custom_lyrics", original.customLyrics()));
+        byId.put(song.id(), updated);
+        renderLibrary(false);
+        if (current != null && current.id() == song.id()) {
+            current = updated;
+            playback.song(updated);
+            if (assets.has("has_custom_lyrics")) retryLyrics();
+        }
+        if (assets.has("cover_path")) {
+            Bundle data = new Bundle();
+            data.putString(PlaybackService.MEDIA_ID, Long.toString(song.id()));
+            data.putString("cover", updated.cover());
+            player.command(PlaybackService.SET_ARTWORK, data, result -> { });
+        }
+    }
+
+    void signOut() {
+        api.signOut();
+        endSession("");
+    }
+
+    private void endSession(String message) {
+        stopRhythm();
+        savingVisualizer = false;
+        account = null;
+        profile = null;
+        recoveringLogin = false;
+        player.close();
+        home = null;
+        library = null;
+        playback = null;
+        settings = null;
+        extras = null;
+        songs = Collections.emptyList();
+        liked.clear();
+        byId.clear();
+        changingLikes.clear();
+        playlists = Collections.emptyList();
+        playlistSongs = Collections.emptyList();
+        tab = R.id.nav_library;
+        group = LibraryScreen.Group.SONGS;
+        folder = null;
+        playlist = null;
+        current = null;
+        pending = null;
+        query = "";
+        playerOpen = false;
+        restorePlayerOpen = false;
+        lyricsOpen = false;
+        libraryLoaded = false;
+        restoreAttempted = false;
+        lyricsRequested = false;
+        songsLoading = favoritesLoading = playlistsLoading = playlistLoading = false;
+        songsError = favoritesError = playlistsError = playlistError = "";
+        showLogin(message);
+    }
+
+    void hideKeyboard() {
+        View focus = getCurrentFocus();
+        if (focus != null) getSystemService(InputMethodManager.class).hideSoftInputFromWindow(focus.getWindowToken(), 0);
+    }
+
+    void notify(String message) { Toast.makeText(this, message, Toast.LENGTH_SHORT).show(); }
+
+    <T> void request(Work<T> work, Consumer<T> success) { request(work, success, this::notify); }
+
+    <T> void request(Work<T> work, Consumer<T> success, Consumer<String> failure) {
+        MusicCloudApi.Account owner = account;
+        if (owner == null || owner != api.activeAccount()) return;
+        workers.execute(() -> {
+            try {
+                T value = work.run(owner);
+                main.post(() -> { if (!isDestroyed() && account == owner && owner == api.activeAccount()) success.accept(value); });
+            } catch (Exception error) {
+                main.post(() -> {
+                    if (isDestroyed() || account != owner) return;
+                    if (owner != api.activeAccount()) endSession(MusicCloudApi.describe(error));
+                    else failure.accept(MusicCloudApi.describe(error));
+                });
+            }
+        });
+    }
+
+    interface Work<T> { T run(MusicCloudApi.Account owner) throws Exception; }
+
+    private record Selection(List<MusicCatalog.Song> queue, int index, boolean play) { }
 }

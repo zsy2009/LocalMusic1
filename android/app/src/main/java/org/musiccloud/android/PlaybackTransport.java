@@ -27,17 +27,19 @@ import okhttp3.Request;
 import okhttp3.RequestBody;
 import okhttp3.Response;
 
-/** A playback-only connection whose lifetime is independent of the WebView. */
+/** A playback connection whose lifetime is independent of the activity. */
 @OptIn(markerClass = UnstableApi.class)
 final class PlaybackTransport implements DataSource.Factory {
     private static final MediaType JSON = MediaType.get("application/json");
     private static final long MAX_ARTWORK_BYTES = 16L * 1024 * 1024;
     private final OkHttpClient client;
     private final BiConsumer<Uri, String> qualityListener;
-    private volatile String token = "";
+    private final MusicCloudApi api;
+    private volatile MusicCloudApi.Account account;
     private volatile boolean closed;
 
-    PlaybackTransport(BiConsumer<Uri, String> qualityListener) {
+    PlaybackTransport(MusicCloudApi api, BiConsumer<Uri, String> qualityListener) {
+        this.api = api;
         this.qualityListener = qualityListener;
         client = new OkHttpClient.Builder()
                 .connectTimeout(12, TimeUnit.SECONDS).readTimeout(50, TimeUnit.SECONDS)
@@ -47,21 +49,19 @@ final class PlaybackTransport implements DataSource.Factory {
                     if (closed) throw new IOException("Playback connection was closed");
                     if (!MusicCloudEndpoint.matches(request.url())) throw new IOException("Unsupported playback address");
                     if (!request.url().encodedPath().matches("/api/stream/[1-9][0-9]*")) return chain.proceed(request);
-                    String access = token;
-                    if (access.isEmpty()) throw new SignInRequired();
-                    Request.Builder authenticated = request.newBuilder().url(request.url().newBuilder()
-                            .setQueryParameter("token", access).build());
+                    MusicCloudApi.Account owner = account;
+                    Request.Builder stream = request.newBuilder();
                     String range = request.header("Range");
                     if (range != null && range.matches("bytes=[0-9]+-")) {
-                        // The server caps open-ended browser requests. Ask for the rest of the file after a seek.
-                        authenticated.header("Range", range + Long.MAX_VALUE);
+                        // The server caps open-ended ranges. Ask for the rest of the file after a seek.
+                        stream.header("Range", range + Long.MAX_VALUE);
                     }
-                    return chain.proceed(authenticated.build());
+                    return api.authenticated(owner, stream.build(), true, chain::proceed);
                 }).build();
     }
 
-    void authorize(String value) {
-        token = value;
+    void authorize(MusicCloudApi.Account value) {
+        account = value;
     }
 
     static Uri streamUri(String songId, String quality) {
@@ -88,30 +88,26 @@ final class PlaybackTransport implements DataSource.Factory {
     static boolean isTerminalFailure(Throwable error) {
         for (Throwable cause = error; cause != null; cause = cause.getCause()) {
             if (cause instanceof CertificateException || cause instanceof CertPathValidatorException
-                    || cause instanceof SSLPeerUnverifiedException || cause instanceof SignInRequired) return true;
+                    || cause instanceof SSLPeerUnverifiedException || cause instanceof MusicCloudApi.SessionExpired) return true;
         }
         return false;
     }
 
-    private static final class SignInRequired extends IOException {
-        SignInRequired() { super("MusicCloud sign-in required"); }
-    }
-
-    void report(String songId, boolean stats, String expectedToken) {
-        if (expectedToken.isEmpty() || !token.equals(expectedToken)) return;
+    void report(String songId, boolean stats, MusicCloudApi.Account owner) {
+        if (owner == null || account != owner) return;
         String base = MusicCloudEndpoint.ORIGIN + "/api/";
-        Request.Builder request = new Request.Builder().header("Authorization", "Bearer " + expectedToken);
+        Request.Builder request = new Request.Builder();
         if (stats) {
             request.url(base + "stats/" + songId).post(RequestBody.create(new byte[0], null));
         } else {
             request.url(base + "users/me/last-played").put(RequestBody.create("{\"song_id\":" + songId + "}", JSON));
         }
-        try {
-            if (!token.equals(expectedToken)) return;
-            var call = client.newCall(request.build());
+        try (Response ignored = api.authenticated(owner, request.build(), false, authorized -> {
+            var call = client.newCall(authorized);
             call.timeout().timeout(5, TimeUnit.SECONDS);
-            try (Response ignored = call.execute()) { }
-        } catch (IOException ignored) { }
+            return call.execute();
+        })) { }
+        catch (IOException ignored) { }
     }
 
     byte[] readArtwork(Uri uri) throws IOException {
@@ -142,7 +138,7 @@ final class PlaybackTransport implements DataSource.Factory {
 
     void close() {
         closed = true;
-        token = "";
+        account = null;
         client.dispatcher().cancelAll();
         client.connectionPool().evictAll();
     }
