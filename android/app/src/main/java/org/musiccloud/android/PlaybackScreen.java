@@ -81,6 +81,7 @@ final class PlaybackScreen {
     private final RhythmBar miniRhythm;
     private final MaterialButton lyricToggle;
     private final MaterialButton rhythmToggle;
+    private String lyricsText = "";
     private MusicCatalog.Song displayedSong;
     private long duration;
     private boolean dragging;
@@ -402,6 +403,8 @@ final class PlaybackScreen {
 
     boolean lyricsVisible() { return lyricPage.getVisibility() == View.VISIBLE; }
 
+    String lyricsText() { return lyricsText; }
+
     void showLyrics(boolean show) {
         if (lyricsVisible() == show) return;
         artPage.setVisibility(show ? View.GONE : View.VISIBLE);
@@ -411,12 +414,13 @@ final class PlaybackScreen {
         if (show && following) lyricList.post(this::centerLyric);
     }
 
-    void lyrics(List<Lyric> lines, String status, boolean failed) {
+    void lyrics(Lyrics content, String status, boolean failed) {
         following = true;
-        lyrics.setLines(lines);
+        lyricsText = content.text();
+        lyrics.setLines(content.lines());
         lyricLayout.scrollToPosition(0);
         lyricStatus.setText(status);
-        lyricStatus.setVisibility(lines.isEmpty() ? View.VISIBLE : View.GONE);
+        lyricStatus.setVisibility(content.lines().isEmpty() ? View.VISIBLE : View.GONE);
         lyricRetry.setVisibility(failed ? View.VISIBLE : View.GONE);
         updateFollow();
     }
@@ -444,16 +448,22 @@ final class PlaybackScreen {
         miniRhythm.clear();
     }
 
-    record Lyric(long time, String text) {
+    record Lyric(long time, String text) { }
+
+    record Lyrics(List<Lyric> lines, String text) {
+        static final Lyrics EMPTY = new Lyrics(Collections.emptyList(), "");
         private static final Pattern TIME = Pattern.compile("\\[(\\d{1,5}):(\\d{1,2})(?:[.:](\\d{1,3}))?]");
         private static final Pattern OFFSET = Pattern.compile("(?im)^\\s*\\[offset:([+-]?\\d{1,8})]\\s*$");
+        private static final Pattern METADATA = Pattern.compile("\\[[A-Za-z]+:.*]");
 
-        static List<Lyric> parse(String lrc) {
+        static Lyrics parse(String lrc) {
+            if (lrc.startsWith("\uFEFF")) lrc = lrc.substring(1);
             Matcher offsetTag = OFFSET.matcher(lrc);
             long offset = offsetTag.find() ? Long.parseLong(offsetTag.group(1)) : 0;
             List<Lyric> timed = new ArrayList<>();
             List<Lyric> untimed = new ArrayList<>();
-            for (String line : lrc.split("\\r?\\n")) {
+            List<String> plain = new ArrayList<>();
+            for (String line : lrc.split("\\r\\n|\\n|\\r", -1)) {
                 List<Long> times = new ArrayList<>();
                 Matcher tags = TIME.matcher(line);
                 int end = 0;
@@ -464,13 +474,17 @@ final class PlaybackScreen {
                     times.add(Math.max(0, base + milliseconds - offset));
                     end = tags.end();
                 }
-                String words = line.substring(end).trim();
+                String text = line.substring(end);
+                String words = text.trim();
+                if (times.isEmpty() && METADATA.matcher(words).matches()) continue;
+                plain.add(text);
                 if (words.isEmpty()) continue;
-                if (times.isEmpty() && !words.matches("\\[[A-Za-z]+:.*]")) untimed.add(new Lyric(-1, words));
+                if (times.isEmpty()) untimed.add(new Lyric(-1, words));
                 for (long time : times) timed.add(new Lyric(time, words));
             }
+            if (timed.isEmpty() && untimed.isEmpty()) return EMPTY;
             timed.sort(Comparator.comparingLong(Lyric::time));
-            return timed.isEmpty() ? untimed : timed;
+            return new Lyrics(timed.isEmpty() ? untimed : timed, String.join("\n", plain));
         }
     }
 

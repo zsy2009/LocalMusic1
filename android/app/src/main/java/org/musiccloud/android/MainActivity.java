@@ -1,8 +1,11 @@
 package org.musiccloud.android;
 
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -716,7 +719,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         if (id != previous) {
             lyricsRequested = false;
             ++lyricRequest;
-            playback.lyrics(Collections.emptyList(), "正在加载歌词…", false);
+            playback.lyrics(PlaybackScreen.Lyrics.EMPTY, "正在加载歌词…", false);
             if (!playerOpen && id > 0 && tab == R.id.nav_library && library.containsSong(id)) library.reveal(id);
             renderLibrary(false);
         }
@@ -762,14 +765,18 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         lyricsRequested = true;
         int sequence = ++lyricRequest;
         long id = current.id();
-        request(owner -> PlaybackScreen.Lyric.parse(text(api.get(owner, "/api/lyrics/" + id), "lyrics")), lines -> {
-            if (sequence == lyricRequest) playback.lyrics(lines, "暂无歌词", false);
+        request(owner -> PlaybackScreen.Lyrics.parse(text(api.get(owner, "/api/lyrics/" + id), "lyrics")), content -> {
+            if (sequence == lyricRequest) playback.lyrics(content, "暂无歌词", false);
         }, message -> {
-            if (sequence == lyricRequest) playback.lyrics(Collections.emptyList(), message, true);
+            if (sequence == lyricRequest) playback.lyrics(PlaybackScreen.Lyrics.EMPTY, message, true);
         });
     }
 
-    @Override public void retryLyrics() { lyricsRequested = false; fetchLyrics(); }
+    @Override public void retryLyrics() {
+        lyricsRequested = false;
+        playback.lyrics(PlaybackScreen.Lyrics.EMPTY, "正在加载歌词…", false);
+        fetchLyrics();
+    }
 
     private void updateControls() {
         if (playback == null) return;
@@ -866,6 +873,15 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         if (current == null) return;
         MusicCatalog.Song song = current;
         PopupMenu menu = new PopupMenu(this, anchor);
+        if (playback.lyricsVisible()) {
+            int sequence = lyricRequest;
+            menu.getMenu().add("复制歌词")
+                    .setEnabled(!playback.lyricsText().isEmpty())
+                    .setOnMenuItemClickListener(item -> {
+                        if (sequence == lyricRequest) copyLyrics();
+                        return true;
+                    });
+        }
         action(menu, getString(R.string.locate_track), this::locate);
         action(menu, "加入歌单", () -> extras.addToPlaylist(song));
         action(menu, "歌曲音质", () -> trackQuality(song));
@@ -935,6 +951,18 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
                 controller.play();
             }
         }).setNegativeButton(android.R.string.cancel, null).show();
+    }
+
+    private void copyLyrics() {
+        String lyrics = playback.lyricsText();
+        if (lyrics.isEmpty()) return;
+        ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+        if (clipboard == null) {
+            notify("无法访问剪贴板");
+            return;
+        }
+        clipboard.setPrimaryClip(ClipData.newPlainText(getString(R.string.lyrics), lyrics));
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) notify("歌词已复制");
     }
 
     static void action(PopupMenu menu, String label, Runnable run) {
