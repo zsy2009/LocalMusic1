@@ -203,7 +203,9 @@ final class MusicCloudApi {
 
     void clearImages() throws IOException { images.cache().evictAll(); }
 
-    void networkChanged() { client.connectionPool().evictAll(); }
+    void networkChanged() {
+        client.dispatcher().executorService().execute(() -> client.connectionPool().evictAll());
+    }
 
     private Object request(Account owner, Request request, boolean queryToken) throws IOException {
         try (Response response = checked(owner == null ? execute(request)

@@ -3,9 +3,11 @@ package org.musiccloud.android;
 import android.net.Uri;
 
 import androidx.annotation.OptIn;
+import androidx.media3.common.PlaybackException;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DataSpec;
+import androidx.media3.datasource.HttpDataSource.HttpDataSourceException;
 import androidx.media3.datasource.TransferListener;
 import androidx.media3.datasource.okhttp.OkHttpDataSource;
 
@@ -21,6 +23,7 @@ import java.util.function.BiConsumer;
 
 import javax.net.ssl.SSLPeerUnverifiedException;
 
+import okhttp3.ConnectionPool;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -32,9 +35,10 @@ import okhttp3.Response;
 final class PlaybackTransport implements DataSource.Factory {
     private static final MediaType JSON = MediaType.get("application/json");
     private static final long MAX_ARTWORK_BYTES = 16L * 1024 * 1024;
-    private final OkHttpClient client;
+    private static final long STREAM_READ_TIMEOUT_SECONDS = 6;
     private final BiConsumer<Uri, String> qualityListener;
     private final MusicCloudApi api;
+    private volatile OkHttpClient client;
     private volatile MusicCloudApi.Account account;
     private volatile boolean closed;
 
@@ -56,7 +60,12 @@ final class PlaybackTransport implements DataSource.Factory {
                         // The server caps open-ended ranges. Ask for the rest of the file after a seek.
                         stream.header("Range", range + Long.MAX_VALUE);
                     }
-                    return api.authenticated(owner, stream.build(), true, chain::proceed);
+                    Response response = api.authenticated(owner, stream.build(), true, chain::proceed);
+                    // Encoding can take time before headers arrive. Bound stalls only while reading audio.
+                    if (response.isSuccessful() && response.body() != null) {
+                        response.body().source().timeout().timeout(STREAM_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                    }
+                    return response;
                 }).build();
     }
 
@@ -132,13 +141,15 @@ final class PlaybackTransport implements DataSource.Factory {
         UnavailableArtwork(String message) { super(message); }
     }
 
-    void networkChanged() {
-        client.connectionPool().evictAll();
+    synchronized void networkChanged() {
+        if (!closed) client = client.newBuilder().connectionPool(new ConnectionPool()).build();
     }
 
     void close() {
-        closed = true;
-        account = null;
+        synchronized (this) {
+            closed = true;
+            account = null;
+        }
         client.dispatcher().cancelAll();
         client.connectionPool().evictAll();
     }
@@ -147,7 +158,8 @@ final class PlaybackTransport implements DataSource.Factory {
         return new DataSource() {
             private final List<TransferListener> listeners = new ArrayList<>();
             private OkHttpDataSource delegate;
-            private Uri originalUri;
+            private DataSpec openedSpec;
+            private OkHttpClient openedClient;
 
             @Override public void addTransferListener(TransferListener listener) {
                 listeners.add(listener);
@@ -156,8 +168,9 @@ final class PlaybackTransport implements DataSource.Factory {
 
             @Override public long open(DataSpec spec) throws IOException {
                 if (!MusicCloudEndpoint.matches(spec.uri)) throw new IOException("Unsupported playback address");
-                originalUri = spec.uri;
-                delegate = new OkHttpDataSource.Factory(client).setUserAgent("MusicCloudAndroidNative/1").createDataSource();
+                openedSpec = spec;
+                openedClient = client;
+                delegate = new OkHttpDataSource.Factory(openedClient).setUserAgent("MusicCloudAndroidNative/1").createDataSource();
                 for (TransferListener listener : listeners) delegate.addTransferListener(listener);
                 long length = delegate.open(spec);
                 if (spec.uri.getPath() != null && spec.uri.getPath().startsWith("/api/stream/")) {
@@ -172,19 +185,28 @@ final class PlaybackTransport implements DataSource.Factory {
             }
 
             @Override public int read(byte[] buffer, int offset, int length) throws IOException {
+                if (length > 0 && openedClient != client) {
+                    // Let Media3 close the old response and resume from the last byte it received.
+                    throw new HttpDataSourceException("Playback network changed", openedSpec,
+                            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, HttpDataSourceException.TYPE_READ);
+                }
                 return delegate.read(buffer, offset, length);
             }
 
-            @Override public Uri getUri() { return originalUri; }
+            @Override public Uri getUri() { return openedSpec == null ? null : openedSpec.uri; }
 
             @Override public Map<String, List<String>> getResponseHeaders() {
                 return delegate != null ? delegate.getResponseHeaders() : Collections.emptyMap();
             }
 
             @Override public void close() {
-                if (delegate != null) delegate.close();
-                delegate = null;
-                originalUri = null;
+                try {
+                    if (delegate != null) delegate.close();
+                } finally {
+                    delegate = null;
+                    openedSpec = null;
+                    openedClient = null;
+                }
             }
         };
     }

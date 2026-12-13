@@ -91,16 +91,6 @@ public final class PlaybackService extends MediaSessionService {
             }
         }));
         artwork = new PlaybackArtwork(getCacheDir(), transport);
-        networkChanges = new NetworkChanges(this, main, () -> reporter.execute(() -> {
-            transport.networkChanged();
-            main.post(() -> {
-                if (session == null) return;
-                artwork.networkAvailable();
-                if (!player.getPlayWhenReady() || !canRetry(player.getPlayerError())) return;
-                main.removeCallbacks(resumeStream);
-                player.prepare();
-            });
-        }));
         DefaultRenderersFactory renderers = new DefaultRenderersFactory(this) {
             @Override protected AudioSink buildAudioSink(Context context, boolean floatOutput, boolean trackParams) {
                 return new DefaultAudioSink.Builder(context)
@@ -180,6 +170,13 @@ public final class PlaybackService extends MediaSessionService {
                     recoveryAttempts = Math.min(4, recoveryAttempts + 1);
                 }
             }
+        });
+        networkChanges = new NetworkChanges(this, main, () -> {
+            transport.networkChanged();
+            artwork.networkAvailable();
+            if (!player.getPlayWhenReady() || !canRetry(player.getPlayerError())) return;
+            main.removeCallbacks(resumeStream);
+            player.prepare();
         });
     }
 
