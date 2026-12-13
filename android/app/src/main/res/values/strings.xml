@@ -19,6 +19,13 @@
     <string name="play_queue">队列</string>
     <string name="rhythm_bar">节律条</string>
     <string name="rhythm_bar_detail">随音乐显示在播放页和迷你播放器</string>
+    <string name="choose_artist">选择歌手</string>
+    <string name="artist_tracks">歌手 · %1$s</string>
+    <string name="album_tracks">专辑 · %1$s</string>
+    <string name="open_artist">查看歌手 %1$s</string>
+    <string name="open_album">查看专辑 %1$s</string>
+    <string name="open_song_details">歌曲信息 %1$s</string>
+    <string name="open_song_quality">歌曲音质 %1$s</string>
     <string name="interface_motion">界面动效</string>
     <string name="interface_motion_detail">切换页面、切歌和点击时的反馈</string>
     <string name="interface_motion_limited">系统已限制动态效果</string>

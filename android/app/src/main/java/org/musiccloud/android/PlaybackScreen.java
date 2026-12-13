@@ -1,6 +1,7 @@
 package org.musiccloud.android;
 
 import android.content.res.ColorStateList;
+import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.view.Gravity;
 import android.view.View;
@@ -42,6 +43,10 @@ final class PlaybackScreen {
         void queue();
         void retryLyrics();
         void toggleVisualizer();
+        void openArtists();
+        void openAlbum();
+        void songDetails();
+        void songQuality();
     }
 
     final LinearLayout mini;
@@ -151,29 +156,30 @@ final class PlaybackScreen {
         trackDetails.setPadding(ui.dp(20), ui.dp(10), ui.dp(20), ui.dp(14));
         cover = ui.cover(26);
         trackDetails.addView(cover, iconSize(92));
+        cover.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if (right - left != oldRight - oldLeft) showArtwork();
+        });
         title = ui.title("", 28);
         title.setGravity(Gravity.CENTER);
         NativeViews.truncate(title, 2);
+        ui.clickable(title, actions::songDetails);
         ui.add(trackDetails, title, 14);
-        artist = ui.text("", 16, R.color.music_on_variant);
-        artist.setGravity(Gravity.CENTER);
-        NativeViews.truncate(artist, 2);
-        ui.add(trackDetails, artist, 3);
-        album = ui.text("", 13, R.color.music_on_variant);
-        album.setGravity(Gravity.CENTER);
-        NativeViews.truncate(album, 1);
-        ui.add(trackDetails, album, 3);
+        artist = metadataLink(16, 2, actions::openArtists);
+        album = metadataLink(13, 1, actions::openAlbum);
         quality = ui.text("", 12, R.color.music_on_primary_container);
         quality.setGravity(Gravity.CENTER);
-        quality.setPadding(ui.dp(10), ui.dp(3), ui.dp(10), ui.dp(3));
+        quality.setPadding(ui.dp(12), 0, ui.dp(12), 0);
+        quality.setLines(1);
         quality.setBackground(ui.surface(R.color.music_primary_container, 12));
-        quality.setVisibility(View.GONE);
-        LinearLayout.LayoutParams qualityParams = new LinearLayout.LayoutParams(WRAP, WRAP);
-        qualityParams.topMargin = ui.dp(8);
+        ui.clickable(quality, actions::songQuality);
+        quality.setVisibility(View.INVISIBLE);
+        LinearLayout.LayoutParams qualityParams = new LinearLayout.LayoutParams(WRAP,
+                Math.max(ui.dp(36), quality.getLineHeight() + ui.dp(8)));
+        qualityParams.topMargin = ui.dp(4);
         trackDetails.addView(quality, qualityParams);
         ScrollView artworkScroll = new ScrollView(ui.context) {
             @Override protected void onMeasure(int widthSpec, int heightSpec) {
-                int available = Math.min(MeasureSpec.getSize(widthSpec) - ui.dp(40), MeasureSpec.getSize(heightSpec) - ui.dp(152));
+                int available = Math.min(MeasureSpec.getSize(widthSpec) - ui.dp(40), MeasureSpec.getSize(heightSpec) - ui.dp(184));
                 int size = Math.max(ui.dp(72), Math.min(ui.dp(360), available));
                 ViewGroup.LayoutParams artwork = cover.getLayoutParams();
                 if (artwork.width != size) {
@@ -227,9 +233,14 @@ final class PlaybackScreen {
         controls.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(7));
         playerStatus = ui.text("", 13, R.color.music_on_variant);
         playerStatus.setGravity(Gravity.CENTER);
-        playerStatus.setVisibility(View.GONE);
-        controls.addView(playerStatus, new LinearLayout.LayoutParams(FILL, WRAP));
+        NativeViews.truncate(playerStatus, 1);
+        playerStatus.setLines(1);
+        playerStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        playerStatus.setVisibility(View.INVISIBLE);
+        controls.addView(playerStatus, new LinearLayout.LayoutParams(FILL,
+                Math.max(ui.dp(20), playerStatus.getLineHeight() + ui.dp(4))));
         fullRhythm = new RhythmBar(ui, PlaybackSpectrum.BAND_COUNT, 7);
+        fullRhythm.setVisibility(View.INVISIBLE);
         LinearLayout.LayoutParams rhythmParams = new LinearLayout.LayoutParams(FILL, ui.dp(22));
         rhythmParams.setMargins(ui.dp(8), ui.dp(2), ui.dp(8), 0);
         controls.addView(fullRhythm, rhythmParams);
@@ -261,7 +272,21 @@ final class PlaybackScreen {
         times.addView(total);
         controls.addView(times);
 
-        LinearLayout transport = ui.row();
+        LinearLayout transport = new LinearLayout(ui.context) {
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                int width = MeasureSpec.getSize(widthSpec);
+                int side = Math.min(ui.dp(48), width / 5);
+                int main = ui.dp(64);
+                int gap = Math.min(ui.dp(10), Math.max(0, (width - 4 * side - main) / 4));
+                for (int index = 0; index < getChildCount(); index++) {
+                    LayoutParams params = (LayoutParams) getChildAt(index).getLayoutParams();
+                    params.width = index == 2 ? Math.min(main, width - 4 * (side + gap)) : side;
+                    params.setMarginStart(index == 0 ? 0 : gap);
+                    params.resolveLayoutDirection(getLayoutDirection());
+                }
+                super.onMeasure(widthSpec, heightSpec);
+            }
+        };
         transport.setGravity(Gravity.CENTER);
         mode = ui.icon(R.drawable.ic_repeat, "列表循环", actions::mode);
         previous = ui.icon(R.drawable.ic_previous, ui.context.getString(R.string.previous_track), () -> actions.skip(false));
@@ -289,7 +314,7 @@ final class PlaybackScreen {
         lyricToggle.setCornerRadius(ui.dp(18));
         queue.setCornerRadius(ui.dp(18));
         rhythmToggle.setCornerRadius(ui.dp(18));
-        ui.add(controls, shortcuts, 3);
+        ui.add(controls, shortcuts, 7);
 
         View dock = ui.scroll(controls);
         dock.setBackground(ui.surface(R.color.music_surface_low, 24));
@@ -299,9 +324,22 @@ final class PlaybackScreen {
 
     private LinearLayout.LayoutParams iconSize(float dp) { return new LinearLayout.LayoutParams(ui.dp(dp), ui.dp(dp)); }
 
+    private TextView metadataLink(int textSize, int lines, Runnable action) {
+        TextView link = ui.text("", textSize, R.color.music_primary);
+        link.setGravity(Gravity.CENTER);
+        link.setPadding(ui.dp(12), 0, ui.dp(12), 0);
+        link.setMinimumHeight(ui.dp(40));
+        link.setMinimumWidth(ui.dp(48));
+        link.setPaintFlags(link.getPaintFlags() | Paint.UNDERLINE_TEXT_FLAG);
+        NativeViews.truncate(link, lines);
+        ui.clickable(link, action);
+        trackDetails.addView(link, new LinearLayout.LayoutParams(WRAP, WRAP));
+        return link;
+    }
+
     private LinearLayout.LayoutParams shortcutParams(boolean spaced) {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, WRAP, 1);
-        if (spaced) params.setMarginStart(ui.dp(6));
+        if (spaced) params.setMarginStart(ui.dp(10));
         return params;
     }
 
@@ -340,14 +378,23 @@ final class PlaybackScreen {
         boolean showMini = displayedSong == null;
         displayedSong = song;
         mini.setVisibility(song == null ? View.GONE : View.VISIBLE);
+        showArtwork();
         if (song == null) { clearRhythm(); return; }
         miniTitle.setText(song.title());
         miniArtist.setText(song.artists());
         title.setText(song.title());
+        title.setContentDescription(ui.context.getString(R.string.open_song_details, song.title()));
         artist.setText(song.artists());
+        boolean hasArtists = !song.artistNames().isEmpty();
+        artist.setClickable(hasArtists);
+        artist.setFocusable(hasArtists);
+        artist.setTextColor(ui.color(hasArtists ? R.color.music_primary : R.color.music_on_variant));
+        artist.setPaintFlags(hasArtists ? artist.getPaintFlags() | Paint.UNDERLINE_TEXT_FLAG
+                : artist.getPaintFlags() & ~Paint.UNDERLINE_TEXT_FLAG);
+        artist.setContentDescription(hasArtists ? ui.context.getString(R.string.open_artist, song.artists()) : null);
         album.setText(song.album());
+        album.setContentDescription(ui.context.getString(R.string.open_album, song.album()));
         album.setVisibility(song.album().isEmpty() ? View.GONE : View.VISIBLE);
-        covers.show(cover, song.cover(), R.drawable.ic_music_note);
         covers.show(miniCover, song.cover(), R.drawable.ic_music_note);
         if (newTrack) {
             clearRhythm();
@@ -355,6 +402,10 @@ final class PlaybackScreen {
             else if (miniTitle.isShown()) ui.enter(miniTitle, 6, 0);
             if (artPage.isShown()) ui.enter(trackDetails, 0, 8);
         }
+    }
+
+    private void showArtwork() {
+        covers.show(cover, displayedSong == null ? "" : displayedSong.cover(), R.drawable.ic_music_note, cover.getWidth());
     }
 
     void controls(boolean playing, boolean canSkip, int playbackMode, boolean liked, String sound, String status) {
@@ -373,10 +424,13 @@ final class PlaybackScreen {
         mode.setContentDescription(modeLabels[playbackMode]);
         favorite.setImageResource(liked ? R.drawable.ic_favorite : R.drawable.ic_favorite_outline);
         favorite.setContentDescription(liked ? "取消喜欢" : "喜欢");
-        quality.setText(sound);
-        quality.setVisibility(sound.isEmpty() ? View.GONE : View.VISIBLE);
-        playerStatus.setText(status);
-        playerStatus.setVisibility(status.isEmpty() ? View.GONE : View.VISIBLE);
+        if (!sound.contentEquals(quality.getText())) {
+            quality.setText(sound);
+            quality.setContentDescription(ui.context.getString(R.string.open_song_quality, sound));
+        }
+        quality.setVisibility(sound.isEmpty() ? View.INVISIBLE : View.VISIBLE);
+        if (!status.contentEquals(playerStatus.getText())) playerStatus.setText(status);
+        playerStatus.setVisibility(status.isEmpty() ? View.INVISIBLE : View.VISIBLE);
     }
 
     void time(long position, long duration, boolean canSeek) {
@@ -435,7 +489,7 @@ final class PlaybackScreen {
         rhythmToggle.setEnabled(true);
         rhythmToggle.setChecked(enabled);
         rhythmToggle.setEnabled(!saving);
-        fullRhythm.setVisibility(enabled ? View.VISIBLE : View.GONE);
+        fullRhythm.setVisibility(enabled ? View.VISIBLE : View.INVISIBLE);
         miniRhythm.setVisibility(enabled ? View.VISIBLE : View.GONE);
     }
 

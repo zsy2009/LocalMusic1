@@ -1,11 +1,13 @@
 package org.musiccloud.android;
 
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.util.LruCache;
 import android.widget.ImageView;
 
 import androidx.annotation.OptIn;
+import androidx.media3.common.C;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.BitmapUtil;
 
@@ -17,42 +19,64 @@ import java.util.concurrent.TimeUnit;
 
 @OptIn(markerClass = UnstableApi.class)
 final class CoverImages implements AutoCloseable {
+    private static final int MAX_DECODE_EDGE = 2048;
     private final MusicCloudApi api;
     private final ThreadPoolExecutor workers = new ThreadPoolExecutor(3, 3, 0, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
-    private final LruCache<Uri, Bitmap> memory = new LruCache<>(24 * 1024 * 1024) {
-        @Override protected int sizeOf(Uri key, Bitmap value) { return value.getAllocationByteCount(); }
+    private final LruCache<ImageKey, Bitmap> memory = new LruCache<>(24 * 1024 * 1024) {
+        @Override protected int sizeOf(ImageKey key, Bitmap value) { return value.getAllocationByteCount(); }
     };
 
     CoverImages(MusicCloudApi api) { this.api = api; }
 
     void show(ImageView view, String path, int placeholder) {
+        show(view, path, placeholder, view.getLayoutParams().width);
+    }
+
+    void show(ImageView view, String path, int placeholder, int sizePx) {
         Uri uri = imageUri(path);
+        ImageKey key = uri == null || sizePx <= 0 ? null : new ImageKey(uri, sizePx);
         Object binding = view.getTag();
-        if (binding instanceof Binding loaded && uri != null && uri.equals(loaded.uri)) return;
+        if (binding instanceof Binding loaded && loaded.key.equals(key)) return;
         cancel(view);
         view.setImageResource(placeholder);
         view.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-        if (uri == null) return;
-        Bitmap cached = memory.get(uri);
+        if (key == null) return;
+        Binding next = new Binding(key);
+        view.setTag(next);
+        Bitmap cached = memory.get(key);
         if (cached != null) {
-            view.setTag(new Binding(uri));
             display(view, cached);
             return;
         }
-        Binding next = new Binding(uri);
         next.task = new FutureTask<>(() -> {
             try {
                 byte[] bytes = api.readImage(uri);
-                Bitmap bitmap = BitmapUtil.decode(bytes, bytes.length, null, 512);
-                if (!Thread.currentThread().isInterrupted()) memory.put(uri, bitmap);
+                Bitmap bitmap = decode(bytes, sizePx);
+                if (!Thread.currentThread().isInterrupted()) memory.put(key, bitmap);
                 view.post(() -> { if (view.getTag() == next) display(view, bitmap); });
             } catch (IOException | IllegalArgumentException error) {
                 view.post(() -> { if (view.getTag() == next) view.setTag(null); });
             }
             return null;
         });
-        view.setTag(next);
         workers.execute(next.task);
+    }
+
+    private static Bitmap decode(byte[] bytes, int sizePx) throws IOException {
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+        int shortEdge = Math.min(options.outWidth, options.outHeight);
+        int longEdge = Math.max(options.outWidth, options.outHeight);
+        if (shortEdge <= 0) throw new IOException("Could not read image dimensions");
+        int sample = 1;
+        // CENTER_CROP needs enough pixels on the shorter side to fill the square view.
+        while (shortEdge / sample / 2 >= sizePx || longEdge / sample > MAX_DECODE_EDGE) {
+            sample *= 2;
+        }
+        options.inJustDecodeBounds = false;
+        options.inSampleSize = sample;
+        return BitmapUtil.decode(bytes, bytes.length, options, C.LENGTH_UNSET);
     }
 
     private static void display(ImageView view, Bitmap bitmap) {
@@ -84,9 +108,11 @@ final class CoverImages implements AutoCloseable {
         return MusicCloudEndpoint.matches(avatar) && location != null && location.startsWith("/avatars/") ? avatar : null;
     }
 
+    private record ImageKey(Uri uri, int sizePx) { }
+
     private static final class Binding {
-        final Uri uri;
+        final ImageKey key;
         FutureTask<Void> task;
-        Binding(Uri uri) { this.uri = uri; }
+        Binding(ImageKey key) { this.key = key; }
     }
 }

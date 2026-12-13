@@ -9,6 +9,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
@@ -16,29 +17,47 @@ import java.util.Locale;
 import static org.musiccloud.android.MusicCloudApi.text;
 
 final class MusicCatalog {
-    record Song(long id, String title, String artists, String album, String folder, String cover,
+    private static final String ARTIST_NAMES = "artistNames";
+    private static final String UNKNOWN_ARTIST = "未知歌手";
+
+    record Song(long id, String title, List<String> artistNames, String album, String folder, String cover,
                 long durationMs, boolean customCover, boolean customLyrics) {
+        Song {
+            artistNames = Collections.unmodifiableList(new ArrayList<>(artistNames));
+        }
+
         MediaItem mediaItem(String quality) {
             Bundle extras = new Bundle();
             extras.putString(PlaybackService.QUALITY, quality);
+            extras.putStringArrayList(ARTIST_NAMES, new ArrayList<>(artistNames));
             return new MediaItem.Builder().setMediaId(Long.toString(id)).setMediaMetadata(new MediaMetadata.Builder()
-                    .setTitle(title).setArtist(artists).setAlbumTitle(album).setIsPlayable(true)
+                    .setTitle(title).setArtist(artists()).setAlbumTitle(album).setIsPlayable(true)
                     .setArtworkUri(PlaybackTransport.artworkUri(cover)).setExtras(extras).build()).build();
         }
 
+        String artists() { return artistNames.isEmpty() ? UNKNOWN_ARTIST : String.join("、", artistNames); }
+
         boolean matches(String query) {
-            return query.isEmpty() || title.toLowerCase(Locale.ROOT).contains(query) || artists.toLowerCase(Locale.ROOT).contains(query)
+            return query.isEmpty() || title.toLowerCase(Locale.ROOT).contains(query) || artists().toLowerCase(Locale.ROOT).contains(query)
                     || album.toLowerCase(Locale.ROOT).contains(query);
         }
 
-        String subtitle() { return album.isEmpty() ? artists : artists + " · " + album; }
+        String subtitle() { return album.isEmpty() ? artists() : artists() + " · " + album; }
 
         Song withAssets(String path, boolean hasCover, boolean hasLyrics) {
-            return new Song(id, title, artists, album, folder, path, durationMs, hasCover, hasLyrics);
+            return new Song(id, title, artistNames, album, folder, path, durationMs, hasCover, hasLyrics);
         }
     }
 
     record Playlist(long id, String name) { }
+
+    static List<String> artistNames(MediaMetadata metadata) {
+        List<String> names = metadata.extras == null ? null : metadata.extras.getStringArrayList(ARTIST_NAMES);
+        if (names != null) return names;
+        String artist = metadata.artist == null ? "" : metadata.artist.toString();
+        return artist.trim().isEmpty() || artist.equals(UNKNOWN_ARTIST)
+                ? Collections.emptyList() : Arrays.asList(artist.split("、"));
+    }
 
     static List<Song> songs(JSONArray items) {
         List<Song> songs = new ArrayList<>(items.length());
@@ -49,12 +68,13 @@ final class MusicCatalog {
             JSONArray names = item.optJSONArray("Artists");
             if (names != null) {
                 for (int j = 0; j < names.length(); j++) {
-                    if (!names.isNull(j) && !names.optString(j).isEmpty()) artists.add(names.optString(j));
+                    String name = names.optString(j, "");
+                    if (!names.isNull(j) && !name.trim().isEmpty()) artists.add(name);
                 }
             }
             String title = text(item, "Title");
             songs.add(new Song(item.optLong("SongID"), title.isEmpty() ? "未知歌曲" : title,
-                    artists.isEmpty() ? "未知歌手" : String.join("、", artists), text(item, "Album"),
+                    artists, text(item, "Album"),
                     text(item, "Folder"), text(item, "CoverPath"), Math.max(0, Math.round(item.optDouble("Duration", 0) * 1000)),
                     item.optBoolean("HasCustomCover"), item.optBoolean("HasCustomLyrics")));
         }

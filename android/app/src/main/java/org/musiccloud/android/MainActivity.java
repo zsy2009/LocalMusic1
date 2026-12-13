@@ -100,6 +100,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
     private String query = "";
     private String folder;
     private MusicCatalog.Playlist playlist;
+    private SongFilter songFilter;
     private List<MusicCatalog.Song> songs = Collections.emptyList();
     private List<MusicCatalog.Song> playlistSongs = Collections.emptyList();
     private List<MusicCatalog.Playlist> playlists = Collections.emptyList();
@@ -155,6 +156,10 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
             if (state.containsKey("playlistId")) {
                 playlist = new MusicCatalog.Playlist(state.getLong("playlistId"), state.getString("playlistName", "歌单"));
             }
+            String filterName = state.getString("songFilterName");
+            if (filterName != null) {
+                songFilter = new SongFilter(state.getBoolean("songFilterArtist") ? SongField.ARTIST : SongField.ALBUM, filterName);
+            }
             restorePlayerOpen = state.getBoolean("playerOpen");
             lyricsOpen = state.getBoolean("lyricsOpen");
         }
@@ -201,6 +206,10 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         if (playlist != null) {
             state.putLong("playlistId", playlist.id());
             state.putString("playlistName", playlist.name());
+        }
+        if (songFilter != null) {
+            state.putString("songFilterName", songFilter.name());
+            state.putBoolean("songFilterArtist", songFilter.field() == SongField.ARTIST);
         }
         state.putBoolean("playerOpen", playerOpen || restorePlayerOpen);
         state.putBoolean("lyricsOpen", playback != null && playback.lyricsVisible());
@@ -426,6 +435,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
             main.removeCallbacks(searchDelay);
             library.hideKeyboard();
             query = "";
+            songFilter = null;
         }
         tab = selected;
         boolean mine = tab == R.id.nav_account;
@@ -440,6 +450,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         if (tab == R.id.nav_account) {
             refreshProfile();
         } else if (tab == R.id.nav_favorites) fetchFavorites();
+        else if (songFilter != null) fetchSongs();
         else if (playlist != null) fetchPlaylist();
         else if (group == LibraryScreen.Group.PLAYLISTS) fetchPlaylists();
         else fetchSongs();
@@ -456,6 +467,10 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
             songs = result;
             byId.clear();
             for (MusicCatalog.Song song : result) byId.put(song.id(), song);
+            if (current != null) {
+                current = byId.getOrDefault(current.id(), current);
+                playback.song(current);
+            }
             renderLibrary(false);
             maybeRestore();
         }, message -> { songsLoading = false; songsError = message; renderLibrary(false); });
@@ -515,7 +530,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         if (library == null || tab == R.id.nav_account) return;
         String filter = query.trim().toLowerCase(Locale.ROOT);
         boolean favorites = tab == R.id.nav_favorites;
-        boolean nested = !favorites && (folder != null || playlist != null);
+        boolean nested = !favorites && (folder != null || playlist != null || songFilter != null);
         String heading = favorites ? "喜欢的音乐" : "曲库";
         String error;
         boolean busy;
@@ -524,6 +539,14 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
             addSongRows(rows, liked.values(), filter);
             busy = favoritesLoading;
             error = favoritesError;
+        } else if (songFilter != null) {
+            heading = getString(songFilter.field() == SongField.ARTIST ? R.string.artist_tracks : R.string.album_tracks,
+                    songFilter.name());
+            for (MusicCatalog.Song song : songs) {
+                if (songFilter.matches(song) && song.matches(filter)) addSongRow(rows, song);
+            }
+            busy = songsLoading;
+            error = songsError;
         } else if (playlist != null) {
             heading = playlist.name();
             addSongRows(rows, playlistSongs, filter);
@@ -573,6 +596,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         group = value;
         folder = null;
         playlist = null;
+        songFilter = null;
         ++playlistRequest;
         query = "";
         library.animateNavigation(true);
@@ -587,6 +611,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         boolean leavingGroup = query.isEmpty();
         if (!query.isEmpty()) query = "";
         else if (tab == R.id.nav_favorites) { navigation.setSelectedItemId(R.id.nav_library); return true; }
+        else if (songFilter != null) songFilter = null;
         else if (folder != null) folder = null;
         else if (playlist != null) { playlist = null; ++playlistRequest; }
         else if (group != LibraryScreen.Group.SONGS) group = LibraryScreen.Group.SONGS;
@@ -621,9 +646,10 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         if (!alreadyInLibrary) navigation.setSelectedItemId(R.id.nav_library);
         library.hideKeyboard();
         boolean visible = alreadyInLibrary && library.containsSong(current.id());
-        if (!visible || (tab == R.id.nav_library && group == LibraryScreen.Group.PLAYLISTS && playlist == null)) {
+        if (!visible || (songFilter == null && group == LibraryScreen.Group.PLAYLISTS && playlist == null)) {
             query = "";
             playlist = null;
+            songFilter = null;
             ++playlistRequest;
             folder = current.folder().isEmpty() ? null : current.folder();
             group = folder == null ? LibraryScreen.Group.SONGS : LibraryScreen.Group.FOLDERS;
@@ -700,7 +726,8 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         if (last == null) { restorePlayerOpen = false; return; }
         List<MusicCatalog.Song> queue = new ArrayList<>();
         for (MusicCatalog.Song song : songs) if (song.folder().equals(last.folder())) queue.add(song);
-        if (tab == R.id.nav_library && query.isEmpty() && playlist == null && folder == null && group == LibraryScreen.Group.SONGS) {
+        if (tab == R.id.nav_library && query.isEmpty() && songFilter == null && playlist == null
+                && folder == null && group == LibraryScreen.Group.SONGS) {
             library.reveal(last.id());
         }
         playSelection(queue, last.id(), false);
@@ -736,8 +763,53 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         if (song != null) return song;
         var data = item.mediaMetadata;
         return new MusicCatalog.Song(id, data.title == null ? "未知歌曲" : data.title.toString(),
-                data.artist == null ? "未知歌手" : data.artist.toString(), data.albumTitle == null ? "" : data.albumTitle.toString(),
+                MusicCatalog.artistNames(data), data.albumTitle == null ? "" : data.albumTitle.toString(),
                 "", data.artworkUri == null ? "" : data.artworkUri.toString(), 0, false, false);
+    }
+
+    @Override public void openArtists() {
+        if (current == null || current.artistNames().isEmpty()) return;
+        List<String> names = current.artistNames();
+        if (names.size() == 1) {
+            openSongFilter(new SongFilter(SongField.ARTIST, names.get(0)));
+        } else {
+            ui.dialog(getString(R.string.choose_artist)).setItems(names.toArray(new String[0]),
+                    (dialog, index) -> openSongFilter(new SongFilter(SongField.ARTIST, names.get(index))))
+                    .setNegativeButton(android.R.string.cancel, null).show();
+        }
+    }
+
+    @Override public void openAlbum() {
+        if (current != null && !current.album().isEmpty()) {
+            openSongFilter(new SongFilter(SongField.ALBUM, current.album()));
+        }
+    }
+
+    @Override public void songDetails() {
+        if (current != null) extras.songInfo(current);
+    }
+
+    @Override public void songQuality() {
+        if (current != null) trackQuality(current);
+    }
+
+    private void openSongFilter(SongFilter filter) {
+        open(false);
+        if (tab != R.id.nav_library) navigation.setSelectedItemId(R.id.nav_library);
+        main.removeCallbacks(searchDelay);
+        library.hideKeyboard();
+        query = "";
+        songFilter = filter;
+        library.animateNavigation(true);
+        renderLibrary(true);
+    }
+
+    private enum SongField { ARTIST, ALBUM }
+
+    private record SongFilter(SongField field, String name) {
+        boolean matches(MusicCatalog.Song song) {
+            return field == SongField.ARTIST ? song.artistNames().contains(name) : song.album().equals(name);
+        }
     }
 
     @Override public void open(boolean open) {
@@ -1129,6 +1201,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         group = LibraryScreen.Group.SONGS;
         folder = null;
         playlist = null;
+        songFilter = null;
         current = null;
         pending = null;
         query = "";
