@@ -2,6 +2,7 @@ package org.musiccloud.android;
 
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
@@ -223,6 +224,12 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         }
         state.putBoolean("playerOpen", playerOpen || restorePlayerOpen);
         state.putBoolean("lyricsOpen", playback != null && playback.lyricsVisible());
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        updates.readIntent(intent);
     }
 
     @Override protected void onStart() {
@@ -1370,8 +1377,11 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         pending = null;
         player.close();
         PlaybackService.stopForAppExit(this);
+        updates.cancelDownload();
         finishAndRemoveTask();
     }
+
+    void openAppUpdates() { updates.open(); }
 
     private void endSession(String message) {
         stopRhythm();

@@ -1,234 +1,262 @@
 package org.musiccloud.android;
 
+import android.Manifest;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
-import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
-import android.content.pm.Signature;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AlertDialog;
-import androidx.core.content.FileProvider;
+import androidx.core.content.ContextCompat;
 
-import org.json.JSONObject;
+import com.google.android.material.progressindicator.LinearProgressIndicator;
 
-import java.io.File;
 import java.io.IOException;
-import java.nio.file.Files;
-import java.security.MessageDigest;
-import java.util.Arrays;
 import java.util.concurrent.TimeUnit;
 
 import okhttp3.Call;
 import okhttp3.Callback;
-import okhttp3.OkHttpClient;
-import okhttp3.Request;
 import okhttp3.Response;
-import okhttp3.ResponseBody;
-import okio.ByteString;
 
 final class AppUpdates {
-    private static final String URL = MusicCloudEndpoint.ORIGIN + "/api/android/updates/";
-    private static final String APK_MIME = "application/vnd.android.package-archive";
-    private static final int MAX_MANIFEST = 48 * 1024;
-    private static final long MAX_APK = 256L * 1024 * 1024;
     private static final String IGNORED = "ignored_version_code";
-    private static final OkHttpClient HTTP = new OkHttpClient.Builder()
-            .followRedirects(false).followSslRedirects(false)
-            .connectTimeout(4, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build();
-
+    private static final String ASKED_NOTIFICATIONS = "asked_update_notifications";
     private final MainActivity activity;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final SharedPreferences preferences;
-    private final File cache;
     private final ActivityResultLauncher<Intent> unknownSources;
-    private final ActivityResultLauncher<Intent> installer;
+    private final ActivityResultLauncher<String> notificationPermission;
+    private final BroadcastReceiver changes = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) { updateChanged(intent); }
+    };
+
     private Call request;
-    private Release available;
+    private UpdatePackage available;
+    private UpdatePackage pendingDownload;
     private AlertDialog dialog;
-    private File apk;
+    private LinearProgressIndicator progressBar;
+    private TextView progressText;
     private boolean resumed;
     private boolean closed;
+    private boolean openRequested;
+    private boolean manualCheck;
+    private boolean offered;
     private boolean waitingForPermission;
-    private boolean installing;
+    private boolean installRequested;
 
     AppUpdates(MainActivity activity, Bundle state) {
         this.activity = activity;
-        preferences = activity.getSharedPreferences("app_updates", MainActivity.MODE_PRIVATE);
-        cache = new File(activity.getCacheDir(), "app-update");
+        preferences = UpdatePackage.preferences(activity);
+        UpdatePackage.cleanInstalled(activity, BuildConfig.VERSION_CODE);
+        readIntent(activity.getIntent());
         if (state != null) {
-            String name = state.getString("update_file", "");
-            if (name.matches("update-[0-9]+\\.apk")) apk = new File(cache, name);
-            waitingForPermission = state.getBoolean("update_permission") && apk != null;
-            installing = state.getBoolean("update_installing") && apk != null;
+            waitingForPermission = state.getBoolean("update_permission");
+            installRequested = state.getBoolean("update_install_requested");
+            try { pendingDownload = UpdatePackage.parse(state.getString("update_pending_download", "")); }
+            catch (Exception ignored) { }
         }
         unknownSources = activity.registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
             waitingForPermission = false;
-            if (activity.getPackageManager().canRequestPackageInstalls()) present();
-            else installFailed(R.string.update_install_denied);
+            if (!activity.getPackageManager().canRequestPackageInstalls()) {
+                installRequested = false;
+                notice(R.string.update_install_denied);
+                openRequested = true;
+            }
+            present();
         });
-        installer = activity.registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
-            installing = false;
-            discardApk();
+        notificationPermission = activity.registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> {
+            UpdatePackage release = pendingDownload;
+            pendingDownload = null;
+            if (release != null && !closed && !activity.isFinishing()) startDownload(release);
         });
+        ContextCompat.registerReceiver(activity, changes, new IntentFilter(UpdateDownloadService.CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED);
+    }
+
+    void readIntent(Intent intent) {
+        if (intent != null && intent.getBooleanExtra(UpdateDownloadService.OPEN_UPDATES, false)) {
+            intent.removeExtra(UpdateDownloadService.OPEN_UPDATES);
+            openRequested = true;
+            present();
+        }
     }
 
     void check() {
-        if (apk != null) return;
-        request = call("latest.json");
+        UpdatePackage ready = UpdatePackage.ready(activity);
+        if (ready != null) {
+            UpdateDownloadService.readyNotification(activity, ready);
+        } else if (UpdateDownloadService.progress() == null) check(false);
+    }
+
+    private void check(boolean userInitiated) {
+        manualCheck |= userInitiated;
+        if (request != null) return;
+        request = UpdatePackage.call("latest.json");
         request.timeout().timeout(6, TimeUnit.SECONDS);
         request.enqueue(new Callback() {
-            @Override public void onFailure(Call call, IOException error) {
-                main.post(() -> request = null);
-            }
+            @Override public void onFailure(Call call, IOException error) { checked(call, null); }
 
             @Override public void onResponse(Call call, Response response) {
-                Release release = null;
+                UpdatePackage release = null;
                 try (response) {
-                    ResponseBody body = response.body();
-                    if (response.isSuccessful() && body != null && !body.source().request(MAX_MANIFEST + 1L)) {
-                        release = Release.parse(new JSONObject(body.source().readUtf8()));
+                    var body = response.body();
+                    if (response.isSuccessful() && body != null && !body.source().request(UpdatePackage.MAX_MANIFEST + 1L)) {
+                        release = UpdatePackage.parse(body.source().readUtf8());
                     }
                 } catch (Exception ignored) { }
-                Release result = release;
-                main.post(() -> {
-                    request = null;
-                    if (result != null && result.code > BuildConfig.VERSION_CODE
-                            && result.code != preferences.getInt(IGNORED, 0)) {
-                        available = result;
-                        present();
-                    }
-                });
+                checked(call, release);
             }
         });
     }
 
-    void resume() {
-        resumed = true;
+    private void checked(Call call, UpdatePackage release) {
+        main.post(() -> {
+            if (closed || request != call) return;
+            request = null;
+            boolean manual = manualCheck;
+            manualCheck = false;
+            if (release == null || release.code() <= BuildConfig.VERSION_CODE) {
+                if (manual) notice(release == null ? R.string.update_check_failed : R.string.update_latest);
+                return;
+            }
+            if (manual || release.code() != preferences.getInt(IGNORED, 0)) {
+                available = release;
+                if (manual) openRequested = true;
+                present();
+            }
+        });
+    }
+
+    void open() {
+        openRequested = true;
         present();
     }
 
+    void resume() { resumed = true; present(); }
     void pause() { resumed = false; }
 
     void saveState(Bundle state) {
-        if (apk != null) state.putString("update_file", apk.getName());
         state.putBoolean("update_permission", waitingForPermission);
-        state.putBoolean("update_installing", installing);
+        state.putBoolean("update_install_requested", installRequested);
+        if (pendingDownload != null) state.putString("update_pending_download", pendingDownload.serialize());
     }
 
+    void cancelDownload() { UpdateDownloadService.cancel(activity); }
+
     void close() {
+        if (closed) return;
         closed = true;
-        if (dialog != null) dialog.dismiss();
+        dismiss();
         if (request != null) request.cancel();
-        if (activity.isFinishing() && !installing) discardApk();
+        main.removeCallbacksAndMessages(null);
+        activity.unregisterReceiver(changes);
     }
 
     private void present() {
         if (!resumed || closed || activity.isFinishing()) return;
-        if (apk != null) {
-            if (!waitingForPermission && !installing) install();
-        } else if (available != null) {
-            Release release = available;
-            available = null;
-            dialog = activity.ui.dialog(activity.getString(R.string.update_available))
-                    .setMessage(activity.getString(R.string.update_details, BuildConfig.VERSION_NAME, release.version,
-                            release.notes))
-                    .setNeutralButton(R.string.update_ignore_version,
-                            (ignored, choice) -> preferences.edit().putInt(IGNORED, release.code).apply())
-                    .setNegativeButton(R.string.update_skip, null)
-                    .setPositiveButton(R.string.update_install, (ignored, choice) -> download(release))
-                    .show();
+        if (installRequested) { install(); return; }
+        if (openRequested) {
+            openRequested = false;
+            showOptions();
+        } else if (dialog == null && available != null && !offered && UpdatePackage.ready(activity) == null
+                && UpdateDownloadService.progress() == null) showAvailable(available);
+    }
+
+    private void showOptions() {
+        UpdateDownloadService.Progress progress = UpdateDownloadService.progress();
+        UpdatePackage ready = UpdatePackage.ready(activity);
+        if (progress != null) showProgress(progress);
+        else if (ready != null) showReady(ready);
+        else if (available != null) showAvailable(available);
+        else {
+            notice(R.string.update_checking);
+            check(true);
         }
     }
 
-    private void download(Release release) {
-        notice(R.string.update_downloading);
-        request = call(release.sha256 + "/" + release.filename);
-        request.timeout().timeout(15, TimeUnit.MINUTES);
-        request.enqueue(new Callback() {
-            @Override public void onFailure(Call call, IOException error) { downloadFailed(); }
-
-            @Override public void onResponse(Call call, Response response) {
-                File file = null;
-                try (response) {
-                    ResponseBody body = response.body();
-                    if (!response.isSuccessful() || body == null || body.contentLength() != release.size) {
-                        throw new IOException("Unexpected update response");
-                    }
-                    Files.createDirectories(cache.toPath());
-                    file = File.createTempFile("update-", ".apk", cache);
-                    writeVerified(body, file, release);
-                    verifyPackage(file, release);
-                } catch (Exception error) {
-                    if (file != null) file.delete();
-                    downloadFailed();
-                    return;
-                }
-                File verified = file;
-                main.post(() -> {
-                    request = null;
-                    if (closed) verified.delete();
-                    else {
-                        apk = verified;
-                        present();
-                    }
-                });
-            }
-        });
+    private void showAvailable(UpdatePackage release) {
+        offered = true;
+        show(activity.ui.dialog(activity.getString(R.string.update_available))
+                .setMessage(activity.getString(R.string.update_details, BuildConfig.VERSION_NAME, release.version(), release.notes()))
+                .setNeutralButton(R.string.update_ignore_version,
+                        (ignored, choice) -> preferences.edit().putInt(IGNORED, release.code()).apply())
+                .setNegativeButton(R.string.update_skip, null)
+                .setPositiveButton(R.string.update_install, (ignored, choice) -> download(release)).create());
     }
 
-    private static void writeVerified(ResponseBody body, File file, Release release) throws Exception {
-        MessageDigest hash = MessageDigest.getInstance("SHA-256");
-        long length = 0;
-        try (var input = body.byteStream(); var output = Files.newOutputStream(file.toPath())) {
-            byte[] buffer = new byte[64 * 1024];
-            int count;
-            while ((count = input.read(buffer)) != -1) {
-                length += count;
-                if (length > release.size) throw new IOException("Update exceeds advertised size");
-                hash.update(buffer, 0, count);
-                output.write(buffer, 0, count);
-            }
+    private void download(UpdatePackage release) {
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(activity, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED && !preferences.getBoolean(ASKED_NOTIFICATIONS, false)) {
+            preferences.edit().putBoolean(ASKED_NOTIFICATIONS, true).apply();
+            pendingDownload = release;
+            try { notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS); return; }
+            catch (RuntimeException unavailable) { pendingDownload = null; }
         }
-        if (length != release.size || !release.sha256.equals(ByteString.of(hash.digest()).hex())) {
-            throw new IOException("Update checksum mismatch");
-        }
+        startDownload(release);
     }
 
-    @SuppressWarnings("deprecation")
-    private void verifyPackage(File file, Release release) throws Exception {
-        PackageManager packages = activity.getPackageManager();
-        int flags = Build.VERSION.SDK_INT >= 28 ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
-        PackageInfo installed = packages.getPackageInfo(activity.getPackageName(), flags);
-        PackageInfo update = packages.getPackageArchiveInfo(file.getAbsolutePath(), flags);
-        if (update == null || !installed.packageName.equals(update.packageName)
-                || !release.version.equals(update.versionName)
-                || release.code != (Build.VERSION.SDK_INT >= 28 ? update.getLongVersionCode() : update.versionCode)
-                || !Arrays.equals(signatures(installed), signatures(update))) {
-            throw new IOException("Unexpected update package or signer");
-        }
+    private void startDownload(UpdatePackage release) {
+        if (UpdateDownloadService.progress() != null) { showOptions(); return; }
+        try {
+            UpdateDownloadService.start(activity, release);
+            showProgress(new UpdateDownloadService.Progress(release, 0));
+        } catch (RuntimeException error) { notice(R.string.update_download_failed); }
     }
 
-    @SuppressWarnings("deprecation")
-    private static Signature[] signatures(PackageInfo info) throws IOException {
-        Signature[] signatures = Build.VERSION.SDK_INT >= 28
-                ? (info.signingInfo != null ? info.signingInfo.getApkContentsSigners() : null)
-                : info.signatures;
-        if (signatures == null || signatures.length == 0) throw new IOException("Missing package signature");
-        return signatures;
+    private void showProgress(UpdateDownloadService.Progress value) {
+        LinearLayout form = activity.ui.form();
+        TextView label = activity.ui.text("", 14, R.color.music_on_variant);
+        LinearProgressIndicator bar = new LinearProgressIndicator(activity);
+        form.addView(label);
+        activity.ui.add(form, bar, 12);
+        show(activity.ui.dialog(activity.getString(R.string.update_downloading)).setView(form)
+                .setNegativeButton(R.string.update_cancel_download, (ignored, choice) -> cancelDownload())
+                .setPositiveButton(R.string.update_download_background, null).create());
+        progressText = label;
+        progressBar = bar;
+        progress(value);
+    }
+
+    private void progress(UpdateDownloadService.Progress value) {
+        if (progressBar == null) return;
+        progressBar.setProgress(value.percent());
+        progressText.setText(value.percent() == 100 ? activity.getString(R.string.update_verifying)
+                : activity.getString(R.string.update_progress, value.release().version(), value.percent()));
+    }
+
+    private void showReady(UpdatePackage release) {
+        show(activity.ui.dialog(activity.getString(R.string.update_ready, release.version()))
+                .setMessage(R.string.update_ready_detail)
+                .setPositiveButton(R.string.update_install_ready, (ignored, choice) -> requestInstall())
+                .setNegativeButton(android.R.string.cancel, null).create());
+    }
+
+    private void requestInstall() {
+        installRequested = true;
+        present();
     }
 
     private void install() {
+        if (waitingForPermission) return;
+        UpdatePackage release = UpdatePackage.ready(activity);
+        if (release == null) {
+            installRequested = false;
+            return;
+        }
         try {
-            if (!apk.isFile()) throw new IOException("Update APK is missing");
             if (!activity.getPackageManager().canRequestPackageInstalls()) {
                 waitingForPermission = true;
                 notice(R.string.update_install_permission);
@@ -236,54 +264,57 @@ final class AppUpdates {
                         Uri.fromParts("package", activity.getPackageName(), null)));
                 return;
             }
-            Uri content = FileProvider.getUriForFile(activity, activity.getPackageName() + ".updates", apk);
-            installing = true;
-            installer.launch(new Intent(Intent.ACTION_VIEW).setDataAndType(content, APK_MIME)
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
-        } catch (IOException | RuntimeException error) {
-            installFailed(R.string.update_install_unavailable);
-        }
-    }
-
-    private void downloadFailed() {
-        main.post(() -> {
-            request = null;
-            if (!closed) notice(R.string.update_download_failed);
-        });
-    }
-
-    private void installFailed(int message) {
-        waitingForPermission = false;
-        installing = false;
-        discardApk();
-        notice(message);
-    }
-
-    private void discardApk() {
-        if (apk != null) apk.delete();
-        apk = null;
-    }
-
-    private void notice(int message) { Toast.makeText(activity, message, Toast.LENGTH_SHORT).show(); }
-
-    private static Call call(String path) {
-        return HTTP.newCall(new Request.Builder().url(URL + path).header("Accept-Encoding", "identity").build());
-    }
-
-    private record Release(int code, String version, String notes, String sha256, String filename, long size) {
-        static Release parse(JSONObject json) throws Exception {
-            int code = json.getInt("versionCode");
-            String version = json.getString("versionName");
-            String notes = json.getString("notes");
-            String sha256 = json.getString("sha256");
-            String filename = json.getString("filename");
-            long size = json.getLong("size");
-            if (code <= 0 || !version.matches("[0-9]{1,5}(\\.[0-9]{1,5}){2}") || notes.trim().isEmpty()
-                    || !sha256.matches("[0-9a-f]{64}") || !filename.matches("MusicCloud-[0-9]{8}-v[0-9.]+\\.apk")
-                    || !filename.endsWith("-v" + version + ".apk") || size <= 0 || size > MAX_APK) {
-                throw new IOException("Invalid update metadata");
+            Intent confirmation = UpdateInstallReceiver.confirmation();
+            if (confirmation != null) {
+                installRequested = false;
+                activity.startActivity(confirmation);
+            } else if (!UpdateInstallReceiver.staging()) {
+                UpdateInstallReceiver.begin(activity, release);
             }
-            return new Release(code, version, notes, sha256, filename, size);
+        } catch (RuntimeException error) {
+            installRequested = false;
+            waitingForPermission = false;
+            notice(R.string.update_install_unavailable);
+            showReady(release);
         }
+    }
+
+    private void updateChanged(Intent intent) {
+        if (closed || activity.isFinishing()) return;
+        UpdateDownloadService.Progress value = UpdateDownloadService.progress();
+        if (value != null) { progress(value); return; }
+        if (progressBar != null) dismiss();
+        if (intent.getBooleanExtra(UpdateDownloadService.DOWNLOAD_FAILED, false)) notice(R.string.update_download_failed);
+        if (intent.hasExtra(UpdateInstallReceiver.INSTALL_FAILED)) {
+            installRequested = false;
+            if (intent.getBooleanExtra(UpdateInstallReceiver.INSTALL_FAILED, false)) {
+                notice(R.string.update_install_unavailable);
+                openRequested = true;
+            }
+        }
+        if (intent.getBooleanExtra(UpdateDownloadService.COMPLETED, false)) {
+            if (resumed) requestInstall();
+        } else present();
+    }
+
+    private void show(AlertDialog next) {
+        dismiss();
+        dialog = next;
+        next.setOnDismissListener(ignored -> {
+            if (dialog == next) { dialog = null; progressText = null; progressBar = null; }
+        });
+        next.show();
+    }
+
+    private void dismiss() {
+        AlertDialog old = dialog;
+        dialog = null;
+        progressText = null;
+        progressBar = null;
+        if (old != null) old.dismiss();
+    }
+
+    private void notice(int message) {
+        if (resumed) Toast.makeText(activity, message, Toast.LENGTH_SHORT).show();
     }
 }
