@@ -14,6 +14,7 @@ import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.LongConsumer;
 
 import okhttp3.MultipartBody;
 
@@ -33,7 +34,7 @@ final class AppPages {
         messages = new MessageScreens(activity);
     }
 
-    void newPlaylist(MusicCatalog.Song firstSong) {
+    void newPlaylist(LongConsumer created) {
         LinearLayout fields = ui.form();
         var name = ui.field("歌单名称", InputType.TYPE_CLASS_TEXT, "");
         ui.add(fields, name, 0);
@@ -43,8 +44,8 @@ final class AppPages {
             activity.submit(dialog, owner -> api.post(owner, "/api/playlists", json("name", title)), result -> {
                 long id = result.optLong("playlist_id");
                 activity.playlistsChanged(id);
-                if (firstSong == null) activity.notify("歌单已创建");
-                else addSong(id, firstSong);
+                if (created == null) activity.notify("歌单已创建");
+                else created.accept(id);
             });
         });
     }
@@ -58,13 +59,17 @@ final class AppPages {
     }
 
     void addToPlaylist(MusicCatalog.Song song) {
+        choosePlaylist(id -> addSong(id, song));
+    }
+
+    void choosePlaylist(LongConsumer selected) {
         activity.request(owner -> MusicCatalog.playlists(api.list(owner, "/api/playlists")), items -> {
             String[] labels = new String[items.size() + 1];
             for (int i = 0; i < items.size(); i++) labels[i] = items.get(i).name();
             labels[items.size()] = "新建歌单";
             ui.dialog("加入歌单").setItems(labels, (dialog, choice) -> {
-                if (choice == items.size()) newPlaylist(song);
-                else addSong(items.get(choice).id(), song);
+                if (choice == items.size()) newPlaylist(selected);
+                else selected.accept(items.get(choice).id());
             }).setNegativeButton(android.R.string.cancel, null).show();
         });
     }

@@ -408,6 +408,14 @@ final class PlaybackScreen {
         covers.show(cover, displayedSong == null ? "" : displayedSong.cover(), R.drawable.ic_music_note, cover.getWidth());
     }
 
+    void reloadCovers() {
+        if (displayedSong == null) return;
+        covers.cancel(cover);
+        covers.cancel(miniCover);
+        showArtwork();
+        covers.show(miniCover, displayedSong.cover(), R.drawable.ic_music_note);
+    }
+
     void controls(boolean playing, boolean canSkip, int playbackMode, boolean liked, String sound, String status) {
         int icon = playing ? R.drawable.ic_pause : R.drawable.ic_play;
         String label = ui.context.getString(playing ? R.string.pause : R.string.play);

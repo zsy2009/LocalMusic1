@@ -62,11 +62,13 @@ SessionLocal = sessionmaker(bind=engine)
 def init_db():
     """Create all tables via SQLAlchemy, then seed default admin if empty."""
     from models import Base
+    from song_collections import add_collection_columns
     Base.metadata.create_all(bind=engine)
 
     # Seed default admin user (ignored if admin already exists)
     conn = get_db_connection()
     cursor = conn.cursor()
+    add_collection_columns(cursor)
 
     # ── Column-level migrations (idempotent ALTER TABLE) ────────────
     migration_columns = [
@@ -115,7 +117,7 @@ def init_db():
             "VALUES ('admin', ?, 'Super Admin', 'Admin', 1)",
             (pw_hash,)
         )
-        conn.commit()
+    conn.commit()
     cursor.close()
     conn.close()
     print("Database initialized successfully (SQLAlchemy schema applied).")

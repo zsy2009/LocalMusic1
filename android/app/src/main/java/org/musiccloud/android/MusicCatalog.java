@@ -21,7 +21,7 @@ final class MusicCatalog {
     private static final String UNKNOWN_ARTIST = "未知歌手";
 
     record Song(long id, String title, List<String> artistNames, String album, String folder, String cover,
-                long durationMs, boolean customCover, boolean customLyrics) {
+                long durationMs, boolean customCover, boolean customLyrics, long addedAt) {
         Song {
             artistNames = Collections.unmodifiableList(new ArrayList<>(artistNames));
         }
@@ -45,7 +45,7 @@ final class MusicCatalog {
         String subtitle() { return album.isEmpty() ? artists() : artists() + " · " + album; }
 
         Song withAssets(String path, boolean hasCover, boolean hasLyrics) {
-            return new Song(id, title, artistNames, album, folder, path, durationMs, hasCover, hasLyrics);
+            return new Song(id, title, artistNames, album, folder, path, durationMs, hasCover, hasLyrics, addedAt);
         }
     }
 
@@ -76,7 +76,7 @@ final class MusicCatalog {
             songs.add(new Song(item.optLong("SongID"), title.isEmpty() ? "未知歌曲" : title,
                     artists, text(item, "Album"),
                     text(item, "Folder"), text(item, "CoverPath"), Math.max(0, Math.round(item.optDouble("Duration", 0) * 1000)),
-                    item.optBoolean("HasCustomCover"), item.optBoolean("HasCustomLyrics")));
+                    item.optBoolean("HasCustomCover"), item.optBoolean("HasCustomLyrics"), item.optLong("AddedAt")));
         }
         return Collections.unmodifiableList(songs);
     }

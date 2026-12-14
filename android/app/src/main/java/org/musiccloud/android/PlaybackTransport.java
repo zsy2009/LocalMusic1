@@ -121,6 +121,8 @@ final class PlaybackTransport implements DataSource.Factory {
 
     byte[] readArtwork(Uri uri) throws IOException {
         if (!isArtworkUri(uri)) throw new UnavailableArtwork("Unsupported cover address");
+        byte[] saved = api.coverCache().read(uri);
+        if (saved != null) return saved;
         var call = client.newCall(new Request.Builder().url(uri.toString()).build());
         call.timeout().timeout(5, TimeUnit.SECONDS);
         try (Response response = call.execute()) {
@@ -136,6 +138,8 @@ final class PlaybackTransport implements DataSource.Factory {
             return body.source().readByteArray();
         }
     }
+
+    int coverCacheGeneration() { return api.coverCache().generation(); }
 
     static final class UnavailableArtwork extends IOException {
         UnavailableArtwork(String message) { super(message); }

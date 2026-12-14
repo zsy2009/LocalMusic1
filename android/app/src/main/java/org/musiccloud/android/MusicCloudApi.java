@@ -11,12 +11,16 @@ import org.json.JSONTokener;
 import java.io.File;
 import java.io.IOException;
 import java.net.SocketTimeoutException;
+import java.util.ArrayList;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 
 import javax.net.ssl.SSLException;
 
 import okhttp3.Cache;
+import okhttp3.Call;
 import okhttp3.HttpUrl;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -26,7 +30,6 @@ import okhttp3.Response;
 
 final class MusicCloudApi {
     private static final MediaType JSON = MediaType.get("application/json; charset=utf-8");
-    private static final long MAX_IMAGE_BYTES = 16L * 1024 * 1024;
     private static MusicCloudApi instance;
 
     private final Object accountLock = new Object();
@@ -38,6 +41,7 @@ final class MusicCloudApi {
             .writeTimeout(60, TimeUnit.SECONDS).callTimeout(120, TimeUnit.SECONDS)
             .followRedirects(false).followSslRedirects(false).build();
     private final OkHttpClient images;
+    private final CoverCache coverCache;
     private volatile Account account;
     private int accountGeneration;
 
@@ -48,6 +52,7 @@ final class MusicCloudApi {
 
     private MusicCloudApi(Context context) {
         store = new SessionStore(context);
+        coverCache = new CoverCache(context);
         images = client.newBuilder().callTimeout(12, TimeUnit.SECONDS)
                 .cache(new Cache(new File(context.getCacheDir(), "covers"), 48L * 1024 * 1024)).build();
     }
@@ -157,9 +162,7 @@ final class MusicCloudApi {
     }
 
     JSONArray list(Account owner, String path) throws IOException {
-        Object result = request(owner, request(path).get().build(), false);
-        if (result instanceof JSONArray items) return items;
-        throw new IOException("服务器返回的列表格式有误。");
+        return array(request(owner, request(path).get().build(), false));
     }
 
     JSONObject post(Account owner, String path, JSONObject body) throws IOException {
@@ -191,10 +194,18 @@ final class MusicCloudApi {
     }
 
     byte[] readImage(Uri uri) throws IOException {
+        byte[] saved = coverCache.read(uri);
+        return saved == null ? readRemoteImage(uri, request -> images.newCall(request).execute()) : saved;
+    }
+
+    CoverCache coverCache() { return coverCache; }
+
+    private byte[] readRemoteImage(Uri uri, Sender sender) throws IOException {
         if (uri == null || !MusicCloudEndpoint.matches(uri)) throw new IOException("封面地址无效。");
-        try (Response response = checked(images.newCall(new Request.Builder().url(uri.toString()).build()).execute())) {
+        try (Response response = checked(sender.send(new Request.Builder().url(uri.toString()).build()))) {
             var body = response.body();
-            if (body == null || body.contentLength() > MAX_IMAGE_BYTES || body.source().request(MAX_IMAGE_BYTES + 1)) {
+            if (body == null || body.contentLength() > CoverCache.MAX_IMAGE_BYTES
+                    || body.source().request(CoverCache.MAX_IMAGE_BYTES + 1L)) {
                 throw new IOException("图片大小超出限制。");
             }
             return body.source().readByteArray();
@@ -208,8 +219,12 @@ final class MusicCloudApi {
     }
 
     private Object request(Account owner, Request request, boolean queryToken) throws IOException {
-        try (Response response = checked(owner == null ? execute(request)
-                : authenticated(owner, request, queryToken, this::execute))) {
+        return request(owner, request, queryToken, this::execute);
+    }
+
+    private Object request(Account owner, Request request, boolean queryToken, Sender sender) throws IOException {
+        try (Response response = checked(owner == null ? sender.send(request)
+                : authenticated(owner, request, queryToken, sender))) {
             if (response.body() == null || response.code() == 204) return new JSONObject();
             try { return new JSONTokener(response.body().string()).nextValue(); }
             catch (JSONException error) { throw new IOException("服务器返回的数据格式有误。", error); }
@@ -273,6 +288,11 @@ final class MusicCloudApi {
         throw new IOException("服务器返回的数据格式有误。");
     }
 
+    private static JSONArray array(Object value) throws IOException {
+        if (value instanceof JSONArray items) return items;
+        throw new IOException("服务器返回的列表格式有误。");
+    }
+
     private static Tokens tokens(JSONObject object) throws IOException {
         String access = text(object, "access_token");
         String refresh = text(object, "refresh_token");
@@ -306,5 +326,36 @@ final class MusicCloudApi {
 
     static final class SessionExpired extends IOException { }
 
+    final class CoverRequests {
+        private final Set<Call> active = ConcurrentHashMap.newKeySet();
+        private volatile boolean cancelled;
+
+        JSONArray catalog(Account owner) throws IOException {
+            if (owner == null) throw new SessionExpired();
+            return withCalls(client, sender -> array(request(owner, request("/api/songs").get().build(), false, sender)));
+        }
+
+        byte[] image(Uri uri) throws IOException { return withCalls(images, sender -> readRemoteImage(uri, sender)); }
+
+        void cancel() {
+            cancelled = true;
+            for (Call call : active) call.cancel();
+        }
+
+        private <T> T withCalls(OkHttpClient client, CoverRequest<T> job) throws IOException {
+            var calls = new ArrayList<Call>(1);
+            try {
+                return job.run(request -> {
+                    Call call = client.newCall(request);
+                    calls.add(call);
+                    active.add(call);
+                    if (cancelled) call.cancel();
+                    return call.execute();
+                });
+            } finally { active.removeAll(calls); }
+        }
+    }
+
+    private interface CoverRequest<T> { T run(Sender sender) throws IOException; }
     interface Sender { Response send(Request request) throws IOException; }
 }

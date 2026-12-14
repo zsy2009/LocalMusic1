@@ -31,6 +31,7 @@ final class AccountScreen {
     private final TextView preferred;
     private final MaterialSwitch visualizer;
     private final TextView motionSummary;
+    private final TextView coverLocation;
     private final TextView weather;
     private final TextView ip;
     private boolean updating;
@@ -80,13 +81,7 @@ final class AccountScreen {
             refreshMotionSummary();
         });
         refreshMotionSummary();
-        row(preferences, "清除封面缓存", "", () -> activity.request(owner -> {
-            api.clearImages();
-            return null;
-        }, ignored -> {
-            activity.covers.clearMemory();
-            activity.notify("已清除封面缓存");
-        }));
+        coverLocation = row(preferences, "封面缓存", activity.coverSettings.location(), activity.coverSettings::open);
         weather = row(preferences, "天气地区", "", () -> new RegionPicker(activity).show());
         ip = row(preferences, "公网 IP", "", this::refreshNetworkInfo);
 
@@ -115,6 +110,8 @@ final class AccountScreen {
         ui.add(panel, group, 6);
         return group;
     }
+
+    void refreshCacheLocation() { detail(coverLocation, activity.coverSettings.location()); }
 
     private TextView row(LinearLayout group, String title, String subtitle, Runnable action) {
         LinearLayout line = ui.row();

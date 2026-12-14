@@ -63,6 +63,7 @@ final class PlaybackArtwork implements BitmapLoader, AutoCloseable {
     private Uri current;
     private boolean canPrefetch;
     private boolean closed;
+    private int coverCacheGeneration;
 
     PlaybackArtwork(File cacheDir, PlaybackTransport transport) {
         this.directory = new File(cacheDir, "media-artwork-v1");
@@ -89,6 +90,7 @@ final class PlaybackArtwork implements BitmapLoader, AutoCloseable {
 
     @Override public synchronized ListenableFuture<Bitmap> loadBitmap(Uri uri) {
         if (closed) return Futures.immediateCancelledFuture();
+        refreshUnavailable();
         if (!PlaybackTransport.isArtworkUri(uri) || unavailable.contains(uri)) {
             return Futures.immediateFailedFuture(new PlaybackTransport.UnavailableArtwork("Cover is unavailable"));
         }
@@ -162,9 +164,17 @@ final class PlaybackArtwork implements BitmapLoader, AutoCloseable {
 
     private void prefetch() {
         if (!canPrefetch) return;
+        refreshUnavailable();
         for (Uri uri : window) {
             if (memory.get(uri) == null && !unavailable.contains(uri)) enqueue(uri);
         }
+    }
+
+    private void refreshUnavailable() {
+        int current = transport.coverCacheGeneration();
+        if (current == coverCacheGeneration) return;
+        coverCacheGeneration = current;
+        unavailable.clear();
     }
 
     private CoverRequest enqueue(Uri uri) {

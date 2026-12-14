@@ -6,7 +6,7 @@ import json
 import shutil
 import mimetypes
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from collections import defaultdict
 from contextlib import asynccontextmanager, closing
 from dataclasses import asdict
@@ -16,7 +16,7 @@ from pathlib import Path
 from stat import S_ISREG
 from threading import Lock
 from time import monotonic, sleep
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import unquote, urlsplit
 
 from dotenv import load_dotenv
@@ -51,7 +51,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from database import get_db_connection
 from android_activation import android_router
@@ -59,6 +59,7 @@ from audio_quality import audio_info, available_qualities, media_tool, playback_
 from lyrics import get_or_fetch_lyrics
 from public_proxy import PublicProxyHeaders
 from scanner import scan_and_sync
+from song_collections import MEMBERSHIP_ORDER, add_collection_columns, lock_collection, mutate_collection
 from auth import (
     verify_password,
     create_access_token,
@@ -421,8 +422,9 @@ def init_db_schema():
             END
         """)
 
+        add_collection_columns(cursor)
         conn.commit()
-        print("Database schema migration checked — Country/Province/City/LastSongID columns ready.")
+        print("Database schema migration checked.")
     except Exception as e:
         print(f"init_db_schema failed: {e}")
     finally:
@@ -850,6 +852,19 @@ class PlaylistSongAdd(BaseModel):
     song_id: int
 
 
+SongIdList = Annotated[list[Annotated[int, Field(strict=True, gt=0, le=2147483647)]], Field(max_length=100000)]
+
+
+class SongOrderUpdate(BaseModel):
+    song_ids: SongIdList
+    previous_song_ids: SongIdList | None = None
+
+
+class SongBatchUpdate(BaseModel):
+    song_ids: SongIdList
+    action: Literal["add", "remove"]
+
+
 class LastPlayedUpdate(BaseModel):
     song_id: int
 
@@ -998,7 +1013,7 @@ def get_custom_cover_path(song_id: int) -> str | None:
     return None
 
 
-def get_library_cover_size(cover_path: str) -> int | None:
+def get_cover_stat(cover_path: str) -> os.stat_result | None:
     directory, _, filename = unquote(urlsplit(cover_path).path).rpartition("/")
     root = {"/covers": COVERS_DIR, "/custom-covers": CUSTOM_COVERS_DIR}.get(directory)
     if not root or not filename or filename in (".", "..") or os.path.basename(filename) != filename:
@@ -1007,7 +1022,14 @@ def get_library_cover_size(cover_path: str) -> int | None:
         file = os.stat(os.path.join(root, filename))
     except OSError:
         return None
-    return file.st_size if S_ISREG(file.st_mode) else None
+    return file if S_ISREG(file.st_mode) else None
+
+
+def revisioned_cover(path: str | None) -> str | None:
+    if not path or not path.startswith("/covers/") or "?" in path:
+        return path
+    file = get_cover_stat(path)
+    return f"{path}?v={file.st_mtime_ns}" if file is not None else path
 
 
 def get_custom_lyrics_path(song_id: int) -> str:
@@ -1034,7 +1056,7 @@ def apply_custom_cover_to_song_payload(song: dict) -> dict:
         song["CoverPath"] = custom_cover
         song["HasCustomCover"] = True
     else:
-        song["CoverPath"] = default_cover
+        song["CoverPath"] = revisioned_cover(default_cover)
         song["HasCustomCover"] = False
     song["HasCustomLyrics"] = get_custom_lyrics_text(song_id) is not None
     return song
@@ -1058,7 +1080,7 @@ def build_custom_asset_payload(song_id: int) -> dict:
     custom_cover = get_custom_cover_path(song_id)
     return {
         "song_id": song_id,
-        "cover_path": custom_cover or song["CoverPath"],
+        "cover_path": custom_cover or revisioned_cover(song["CoverPath"]),
         "default_cover_path": song["CoverPath"],
         "has_custom_cover": custom_cover is not None,
         "has_custom_lyrics": custom_lyrics is not None,
@@ -2659,128 +2681,45 @@ def list_playlists(user: dict = Depends(get_current_user_full)):
 #  POST /api/playlists/{playlist_id}/songs
 # ────────────────────────────────────────────────────────────────────
 
+def write_collection(user, playlist_id, action, song_ids, previous_ids=None):
+    with closing(get_db_connection()) as conn, closing(conn.cursor()) as cursor:
+        assert_user_not_banned(cursor, user["UserID"], user["Username"],
+                               "favorite.write" if playlist_id is None else "playlist.write")
+        changed = mutate_collection(cursor, user["UserID"], playlist_id, action, song_ids, previous_ids)
+        conn.commit()
+        return {"changed": changed}
+
+
 @app.post("/api/playlists/{playlist_id}/songs")
 def add_song_to_playlist(
     playlist_id: int,
     body: PlaylistSongAdd,
     user: dict = Depends(get_current_user_full),
 ):
-    """Add a song to one of the current user's playlists."""
-    conn = get_db_connection()
-    cursor = conn.cursor()
-
-    # ── Ownership check ───────────────────────────────────────────
-    cursor.execute(
-        "SELECT UserID FROM Playlists WHERE PlaylistID = ?", (playlist_id,)
-    )
-    row = cursor.fetchone()
-    if row is None:
-        cursor.close()
-        conn.close()
-        raise HTTPException(status_code=404, detail="Playlist not found")
-    if row.UserID != user["UserID"]:
-        cursor.close()
-        conn.close()
-        raise HTTPException(status_code=403, detail="Access denied")
-
-    # ── Insert (ignore duplicates) ────────────────────────────────
-    try:
-        cursor.execute(
-            "INSERT INTO PlaylistSongs (PlaylistID, SongID) VALUES (?, ?)",
-            (playlist_id, body.song_id),
-        )
-        conn.commit()
-    except Exception:
-        # Primary-key violation → song already in playlist
-        pass
-
-    cursor.close()
-    conn.close()
+    write_collection(user, playlist_id, "add", [body.song_id])
     return {"detail": "Song added to playlist"}
 
 
-# ────────────────────────────────────────────────────────────────────
-#  GET /api/playlists/{playlist_id}/songs
-# ────────────────────────────────────────────────────────────────────
+@app.put("/api/playlists/{playlist_id}/songs/batch")
+def update_playlist_members(playlist_id: int, body: SongBatchUpdate, user: dict = Depends(get_current_user_full)):
+    return write_collection(user, playlist_id, body.action, body.song_ids)
+
+
+@app.put("/api/playlists/{playlist_id}/songs/order")
+def save_playlist_order(playlist_id: int, body: SongOrderUpdate, user: dict = Depends(get_current_user_full)):
+    return write_collection(user, playlist_id, "order", body.song_ids, body.previous_song_ids)
+
 
 @app.get("/api/playlists/{playlist_id}/songs")
-def get_playlist_songs(
-    playlist_id: int,
-    user: dict = Depends(get_current_user_full),
-):
-    """Return all songs in a playlist (same structure as /api/songs)."""
-    conn = get_db_connection()
-    cursor = conn.cursor()
-
-    # ── Ownership check ───────────────────────────────────────────
-    cursor.execute(
-        "SELECT UserID FROM Playlists WHERE PlaylistID = ?", (playlist_id,)
-    )
-    row = cursor.fetchone()
-    if row is None:
-        cursor.close()
-        conn.close()
-        raise HTTPException(status_code=404, detail="Playlist not found")
-    if row.UserID != user["UserID"]:
-        cursor.close()
-        conn.close()
-        raise HTTPException(status_code=403, detail="Access denied")
-
-    # ── Join query (same shape as /api/songs) ─────────────────────
-    cursor.execute("""
-        SELECT
-            s.SongID,
-            s.Title,
-            s.Album,
-            s.Duration,
-            s.CoverPath,
-            s.Bitrate,
-            s.SampleRate,
-            s.FilePath,
-            a.Name AS ArtistName
-        FROM Songs s
-        INNER JOIN PlaylistSongs ps ON s.SongID = ps.SongID
-        LEFT JOIN Song_Artist_Mapping sam ON s.SongID = sam.SongID
-        LEFT JOIN Artists a ON sam.ArtistID = a.ArtistID
-        WHERE ps.PlaylistID = ?
-        ORDER BY s.SongID
-    """, (playlist_id,))
-    rows = cursor.fetchall()
-    cursor.close()
-    conn.close()
-
-    base_dir = r"D:\RegularStorage\Music"
-
-    songs: dict[int, dict] = {}
-    for row in rows:
-        sid = row.SongID
-        if sid not in songs:
-            try:
-                rel = os.path.relpath(row.FilePath, base_dir)
-            except ValueError:
-                rel = ""
-            parts = rel.split(os.sep)
-            folder = parts[0] if len(parts) > 1 else ""
-
-            custom_cover = get_custom_cover_path(sid)
-            songs[sid] = {
-                "SongID": sid,
-                "Title": row.Title,
-                "Album": row.Album,
-                "Duration": row.Duration,
-                "CoverPath": custom_cover or row.CoverPath,
-                "DefaultCoverPath": row.CoverPath,
-                "HasCustomCover": bool(custom_cover),
-                "HasCustomLyrics": get_custom_lyrics_text(sid) is not None,
-                "Bitrate": row.Bitrate,
-                "SampleRate": row.SampleRate,
-                "Folder": folder,
-                "Artists": [],
-            }
-        if row.ArtistName:
-            songs[sid]["Artists"].append(row.ArtistName)
-
-    return list(songs.values())
+def get_playlist_songs(playlist_id: int, user: dict = Depends(get_current_user_full)):
+    with closing(get_db_connection()) as conn, closing(conn.cursor()) as cursor:
+        cursor.execute("SELECT UserID FROM Playlists WHERE PlaylistID = ?", playlist_id)
+        row = cursor.fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Playlist not found")
+        if row.UserID != user["UserID"]:
+            raise HTTPException(status_code=403, detail="Access denied")
+        return song_list(cursor, "PlaylistSongs", "PlaylistID", playlist_id)
 
 
 # ────────────────────────────────────────────────────────────────────
@@ -2826,112 +2765,40 @@ def delete_playlist(
 # ────────────────────────────────────────────────────────────────────
 
 @app.post("/api/favorites/{song_id}")
-def toggle_favorite(
-    song_id: int,
-    user: dict = Depends(get_current_user_full),
-):
-    """Toggle the favorite (red‑heart) status for a song.
-
-    If the user already favourited the song the record is removed;
-    otherwise a new favourite row is inserted.
-    """
-    conn = get_db_connection()
-    cursor = conn.cursor()
-
-    cursor.execute(
-        "SELECT COUNT(*) FROM Favorites WHERE UserID = ? AND SongID = ?",
-        (user["UserID"], song_id),
-    )
-    exists = cursor.fetchone()[0] > 0
-
-    if exists:
-        cursor.execute(
-            "DELETE FROM Favorites WHERE UserID = ? AND SongID = ?",
-            (user["UserID"], song_id),
-        )
+def toggle_favorite(song_id: int, user: dict = Depends(get_current_user_full)):
+    user_id = user["UserID"]
+    with closing(get_db_connection()) as conn, closing(conn.cursor()) as cursor:
+        assert_user_not_banned(cursor, user_id, user["Username"], "favorite.write")
+        lock_collection(cursor, user_id)
+        cursor.execute("SELECT 1 FROM Favorites WHERE UserID = ? AND SongID = ?", user_id, song_id)
+        liked = cursor.fetchone() is None
+        if liked:
+            cursor.execute("""
+                INSERT INTO Favorites (UserID, SongID)
+                SELECT ?, SongID FROM Songs WHERE SongID = ?
+            """, user_id, song_id)
+            if not cursor.rowcount:
+                raise HTTPException(404, "歌曲已从曲库移除。")
+        else:
+            cursor.execute("DELETE FROM Favorites WHERE UserID = ? AND SongID = ?", user_id, song_id)
         conn.commit()
-        cursor.close()
-        conn.close()
-        return {"is_favorite": False}
-
-    cursor.execute(
-        "INSERT INTO Favorites (UserID, SongID) VALUES (?, ?)",
-        (user["UserID"], song_id),
-    )
-    conn.commit()
-    cursor.close()
-    conn.close()
-    return {"is_favorite": True}
+        return {"is_favorite": liked}
 
 
-# ────────────────────────────────────────────────────────────────────
-#  GET /api/favorites  (list favourites — same shape as /api/songs)
-# ────────────────────────────────────────────────────────────────────
+@app.put("/api/favorites/songs/batch")
+def update_favorite_members(body: SongBatchUpdate, user: dict = Depends(get_current_user_full)):
+    return write_collection(user, None, body.action, body.song_ids)
+
+
+@app.put("/api/favorites/songs/order")
+def save_favorite_order(body: SongOrderUpdate, user: dict = Depends(get_current_user_full)):
+    return write_collection(user, None, "order", body.song_ids, body.previous_song_ids)
+
 
 @app.get("/api/favorites")
 def list_favorites(user: dict = Depends(get_current_user_full)):
-    """Return all favourite songs for the current user.
-
-    The response shape is identical to ``/api/songs`` (artist
-    aggregation included).
-    """
-    conn = get_db_connection()
-    cursor = conn.cursor()
-
-    cursor.execute("""
-        SELECT
-            s.SongID,
-            s.Title,
-            s.Album,
-            s.Duration,
-            s.CoverPath,
-            s.Bitrate,
-            s.SampleRate,
-            s.FilePath,
-            a.Name AS ArtistName
-        FROM Songs s
-        INNER JOIN Favorites uf ON s.SongID = uf.SongID
-        LEFT JOIN Song_Artist_Mapping sam ON s.SongID = sam.SongID
-        LEFT JOIN Artists a ON sam.ArtistID = a.ArtistID
-        WHERE uf.UserID = ?
-        ORDER BY s.SongID
-    """, (user["UserID"],))
-    rows = cursor.fetchall()
-    cursor.close()
-    conn.close()
-
-    base_dir = r"D:\RegularStorage\Music"
-
-    songs: dict[int, dict] = {}
-    for row in rows:
-        sid = row.SongID
-        if sid not in songs:
-            try:
-                rel = os.path.relpath(row.FilePath, base_dir)
-            except ValueError:
-                rel = ""
-            parts = rel.split(os.sep)
-            folder = parts[0] if len(parts) > 1 else ""
-
-            custom_cover = get_custom_cover_path(sid)
-            songs[sid] = {
-                "SongID": sid,
-                "Title": row.Title,
-                "Album": row.Album,
-                "Duration": row.Duration,
-                "CoverPath": custom_cover or row.CoverPath,
-                "DefaultCoverPath": row.CoverPath,
-                "HasCustomCover": bool(custom_cover),
-                "HasCustomLyrics": get_custom_lyrics_text(sid) is not None,
-                "Bitrate": row.Bitrate,
-                "SampleRate": row.SampleRate,
-                "Folder": folder,
-                "Artists": [],
-            }
-        if row.ArtistName:
-            songs[sid]["Artists"].append(row.ArtistName)
-
-    return list(songs.values())
+    with closing(get_db_connection()) as conn, closing(conn.cursor()) as cursor:
+        return song_list(cursor, "Favorites", "UserID", user["UserID"])
 
 
 # ════════════════════════════════════════════════════════════════════
@@ -3365,33 +3232,32 @@ def get_regions(
 
 @app.get("/api/songs")
 def list_songs(user: dict = Depends(get_current_user), cover_sizes: bool = False):
-    """Return every song with its artist list aggregated."""
-    conn = get_db_connection()
-    cursor = conn.cursor()
+    with closing(get_db_connection()) as conn, closing(conn.cursor()) as cursor:
+        return song_list(cursor, cover_sizes=cover_sizes)
 
-    cursor.execute("""
-        SELECT
-            s.SongID,
-            s.Title,
-            s.Album,
-            s.Duration,
-            s.CoverPath,
-            s.Bitrate,
-            s.SampleRate,
-            s.FilePath,
-            a.Name AS ArtistName
+
+def song_list(cursor, table=None, owner_column=None, owner=None, *, cover_sizes=False):
+    membership = f"INNER JOIN {table} members ON s.SongID = members.SongID" if table else ""
+    added_at = "members.AddedAt" if table else "s.AddedAt"
+    where = f"WHERE members.{owner_column} = ?" if table else ""
+    order = MEMBERSHIP_ORDER + ", " if table else ""
+    cursor.execute(f"""
+        SELECT s.SongID, s.Title, s.Album, s.Duration, s.CoverPath, s.Bitrate, s.SampleRate,
+               s.FilePath, a.Name AS ArtistName, {added_at} AS AddedAt
         FROM Songs s
+        {membership}
         LEFT JOIN Song_Artist_Mapping sam ON s.SongID = sam.SongID
         LEFT JOIN Artists a ON sam.ArtistID = a.ArtistID
-    """)
+        {where}
+        ORDER BY {order}s.SongID, sam.ArtistID
+    """, (owner,) if table else ())
     rows = cursor.fetchall()
-    cursor.close()
-    conn.close()
 
     base_dir = r"D:\RegularStorage\Music"
 
     # Aggregate artists per song in Python
     songs: dict[int, dict] = {}
+    revisions: dict[str, str] = {}
     sizes: dict[str, int | None] = {}
     for row in rows:
         sid = row.SongID
@@ -3405,10 +3271,15 @@ def list_songs(user: dict = Depends(get_current_user), cover_sizes: bool = False
             folder = parts[0] if len(parts) > 1 else ""
 
             custom_cover = get_custom_cover_path(sid)
-            cover_path = custom_cover or row.CoverPath
+            default = row.CoverPath
+            if default and default not in revisions:
+                revisions[default] = revisioned_cover(default)
+            cover_path = custom_cover or revisions.get(default)
+            added = row.AddedAt
             songs[sid] = {
                 "SongID": sid,
                 "Title": row.Title,
+                "AddedAt": int(added.replace(tzinfo=timezone.utc).timestamp() * 1000) if added else None,
                 "Album": row.Album,
                 "Duration": row.Duration,
                 "CoverPath": cover_path,
@@ -3422,7 +3293,8 @@ def list_songs(user: dict = Depends(get_current_user), cover_sizes: bool = False
             }
             if cover_sizes:
                 if cover_path and cover_path not in sizes:
-                    sizes[cover_path] = get_library_cover_size(cover_path)
+                    file = get_cover_stat(cover_path)
+                    sizes[cover_path] = file.st_size if file is not None else None
                 songs[sid]["CoverSize"] = sizes.get(cover_path)
         if row.ArtistName:
             songs[sid]["Artists"].append(row.ArtistName)
@@ -3899,7 +3771,7 @@ async def upload_custom_cover(
     cover_path = get_custom_cover_path(song_id)
     return {
         "song_id": song_id,
-        "cover_path": cover_path or song["CoverPath"],
+        "cover_path": cover_path or revisioned_cover(song["CoverPath"]),
         "default_cover_path": song["CoverPath"],
         "has_custom_cover": bool(cover_path),
     }
@@ -3913,7 +3785,7 @@ def delete_custom_cover(song_id: int, user: dict = Depends(get_current_user)):
     remove_custom_cover_files(song_id)
     return {
         "song_id": song_id,
-        "cover_path": song["CoverPath"],
+        "cover_path": revisioned_cover(song["CoverPath"]),
         "default_cover_path": song["CoverPath"],
         "has_custom_cover": False,
     }

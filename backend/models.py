@@ -7,7 +7,7 @@ Table names and columns match the project specification exactly.
 
 from sqlalchemy import (
     Column, Integer, BigInteger, String, Unicode, Boolean, Float,
-    DateTime, Text, ForeignKey, UniqueConstraint,
+    DateTime, Text, ForeignKey, UniqueConstraint, text,
 )
 from sqlalchemy.orm import declarative_base, relationship
 
@@ -70,6 +70,7 @@ class Song(Base):
     Duration   = Column(Integer, nullable=True)
     Bitrate    = Column(Integer, nullable=True)
     SampleRate = Column(Integer, nullable=True)
+    AddedAt    = Column(DateTime, server_default=text('SYSUTCDATETIME()'))
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -97,6 +98,8 @@ class PlaylistSong(Base):
                         ondelete='CASCADE'), primary_key=True)
     SongID     = Column(Integer, ForeignKey('Songs.SongID',
                         ondelete='CASCADE'), primary_key=True)
+    AddedAt      = Column(DateTime, server_default=text('SYSUTCDATETIME()'))
+    SortPosition = Column(Integer, nullable=True)
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -114,6 +117,8 @@ class Favorite(Base):
                     primary_key=True)
     SongID = Column(Integer, ForeignKey('Songs.SongID', ondelete='CASCADE'),
                     primary_key=True)
+    AddedAt      = Column(DateTime, server_default=text('SYSUTCDATETIME()'))
+    SortPosition = Column(Integer, nullable=True)
 
 
 # ═══════════════════════════════════════════════════════════════════

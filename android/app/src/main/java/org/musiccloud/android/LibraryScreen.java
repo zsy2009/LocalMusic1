@@ -11,6 +11,7 @@ import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.FrameLayout;
+import android.widget.CheckBox;
 import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -20,6 +21,7 @@ import androidx.recyclerview.widget.DiffUtil;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.ListAdapter;
 import androidx.recyclerview.widget.RecyclerView;
+import androidx.core.view.ViewCompat;
 
 import com.google.android.material.chip.Chip;
 import com.google.android.material.chip.ChipGroup;
@@ -27,7 +29,11 @@ import com.google.android.material.progressindicator.CircularProgressIndicator;
 import com.google.android.material.textfield.TextInputLayout;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import static org.musiccloud.android.NativeViews.FILL;
 import static org.musiccloud.android.NativeViews.WRAP;
@@ -43,18 +49,23 @@ final class LibraryScreen {
         void newPlaylist();
         void open(Row row);
         void more(View anchor, Row row);
+        void sort();
+        boolean select(Row row);
+        void selectAll();
+        void selectionActions(View anchor);
     }
 
     record Row(MusicCatalog.Song song, MusicCatalog.Playlist playlist, String folder, String title, String subtitle,
-               int icon, boolean favorite, boolean current) {
-        static Row song(MusicCatalog.Song song, boolean favorite, boolean current) {
-            return new Row(song, null, null, song.title(), song.subtitle(), R.drawable.ic_music_note, favorite, current);
+               int icon, boolean favorite, boolean current, long addedAt) {
+        static Row song(MusicCatalog.Song song, boolean favorite, boolean current, long addedAt) {
+            return new Row(song, null, null, song.title(), song.subtitle(), R.drawable.ic_music_note,
+                    favorite, current, addedAt);
         }
         static Row folder(String folder, int count) {
-            return new Row(null, null, folder, folder.isEmpty() ? "未分组" : folder, count + " 首歌曲", R.drawable.ic_folder, false, false);
+            return new Row(null, null, folder, folder.isEmpty() ? "未分组" : folder, count + " 首歌曲", R.drawable.ic_folder, false, false, 0);
         }
         static Row playlist(MusicCatalog.Playlist list) {
-            return new Row(null, list, null, list.name(), "", R.drawable.ic_queue, false, false);
+            return new Row(null, list, null, list.name(), "", R.drawable.ic_queue, false, false, 0);
         }
         boolean sameItem(Row other) {
             if (song != null) return other.song != null && song.id() == other.song.id();
@@ -71,6 +82,10 @@ final class LibraryScreen {
     private final TextInputLayout search;
     private final ImageButton back;
     private final ImageButton locate;
+    private final ImageButton sort;
+    private final LinearLayout selectionBar;
+    private final TextView selectAll;
+    private final TextView selectionActions;
     private final View create;
     private final View retry;
     private final CircularProgressIndicator spinner;
@@ -79,6 +94,10 @@ final class LibraryScreen {
     private final RecyclerView list;
     private final LinearLayoutManager layout;
     private final SongAdapter adapter;
+    private Header header;
+    private boolean selecting;
+    private Set<Long> selected = Collections.emptySet();
+    private boolean batchBusy;
     private boolean updatingControls;
     private int navigationOffset;
     private long pendingLocation;
@@ -98,9 +117,21 @@ final class LibraryScreen {
         count = ui.text("", 13, R.color.music_on_variant);
         count.setPaddingRelative(ui.dp(8), 0, ui.dp(6), 0);
         header.addView(count);
+        sort = ui.icon(R.drawable.ic_sort, "排序", actions::sort);
+        header.addView(sort, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
         locate = ui.icon(R.drawable.ic_locate, ui.context.getString(R.string.locate_track), actions::locate);
         header.addView(locate, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
         view.addView(header);
+
+        selectionBar = ui.row();
+        selectionBar.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        selectionBar.setPaddingRelative(ui.dp(8), 0, ui.dp(8), 0);
+        selectAll = ui.textButton("全选", actions::selectAll);
+        selectionBar.addView(selectAll);
+        selectionActions = ui.textButton("批量操作", () -> { });
+        selectionActions.setOnClickListener(anchor -> actions.selectionActions(anchor));
+        selectionBar.addView(selectionActions);
+        view.addView(selectionBar);
 
         search = ui.field(ui.context.getString(R.string.search_music), InputType.TYPE_CLASS_TEXT, "");
         search.setBoxBackgroundMode(TextInputLayout.BOX_BACKGROUND_FILLED);
@@ -193,14 +224,10 @@ final class LibraryScreen {
               boolean allowLocate, boolean allowCreate, List<Row> rows, String message, boolean loading,
               boolean failed, boolean resetScroll) {
         updatingControls = true;
-        title.setText(heading);
-        back.setVisibility(canGoBack ? View.VISIBLE : View.GONE);
-        locate.setVisibility(allowLocate ? View.VISIBLE : View.GONE);
-        create.setVisibility(allowCreate ? View.VISIBLE : View.GONE);
-        count.setText(rows.isEmpty() ? "" : ui.context.getString(rows.get(0).song != null
-                ? R.string.library_song_count : R.string.library_group_count, rows.size()));
+        header = new Header(heading, !query.trim().isEmpty(), showGroups, canGoBack, allowLocate,
+                allowCreate, rows.size(), !rows.isEmpty() && rows.get(0).song != null);
+        updateHeader();
         if (!query.contentEquals(NativeViews.value(search))) search.getEditText().setText(query);
-        filters.setVisibility(showGroups ? View.VISIBLE : View.GONE);
         filters.check(filters.getChildAt(group.ordinal()).getId());
         updatingControls = false;
         boolean showStatus = rows.isEmpty();
@@ -208,9 +235,11 @@ final class LibraryScreen {
         status.setText(message);
         spinner.setVisibility(showStatus && loading ? View.VISIBLE : View.GONE);
         retry.setVisibility(showStatus && failed ? View.VISIBLE : View.GONE);
+        boolean replace = resetScroll || navigationOffset != 0 || adapter.requiresReplacement(rows);
+        if (replace) adapter.submitList(null);
         adapter.submitList(rows, () -> {
-            if (pendingLocation > 0 && scrollTo(pendingLocation)) pendingLocation = 0;
-            else if (resetScroll) layout.scrollToPositionWithOffset(0, 0);
+            if (!selecting && pendingLocation > 0 && scrollTo(pendingLocation)) pendingLocation = 0;
+            else if (replace) layout.scrollToPositionWithOffset(0, 0);
             if (navigationOffset != 0) {
                 ui.enter(results, navigationOffset, 0);
                 navigationOffset = 0;
@@ -218,7 +247,47 @@ final class LibraryScreen {
         });
     }
 
+    void selection(boolean mode, Set<Long> ids, boolean busy, long changedId) {
+        boolean changedMode = mode != selecting;
+        selecting = mode;
+        selected = ids;
+        batchBusy = busy;
+        updateHeader();
+        if (changedMode || (mode && changedId == 0)) {
+            adapter.notifyItemRangeChanged(0, adapter.getItemCount(), SongAdapter.SELECTION);
+        } else if (mode && changedId > 0) {
+            int position = adapter.songPosition(changedId);
+            if (position != RecyclerView.NO_POSITION) adapter.notifyItemChanged(position, SongAdapter.SELECTION);
+        }
+    }
+
+    private void updateHeader() {
+        if (header == null) return;
+        int total = header.size;
+        title.setText(selecting ? ui.context.getString(R.string.selected_song_count, selected.size(), total) : header.heading);
+        title.setTextSize(selecting ? 24 : 30);
+        back.setContentDescription(selecting ? "退出选择" : "返回上一级");
+        back.setVisibility(header.canGoBack || selecting ? View.VISIBLE : View.GONE);
+        locate.setVisibility(header.allowLocate && !selecting ? View.VISIBLE : View.GONE);
+        sort.setVisibility(header.songs && !selecting ? View.VISIBLE : View.GONE);
+        create.setVisibility(header.allowCreate && !selecting ? View.VISIBLE : View.GONE);
+        selectionBar.setVisibility(selecting ? View.VISIBLE : View.GONE);
+        selectAll.setText(total > 0 && selected.size() == total ? "取消全选" : header.filtered ? "全选结果" : "全选");
+        selectAll.setEnabled(total > 0);
+        selectionActions.setText(batchBusy ? "处理中…" : "批量操作");
+        selectionActions.setEnabled(!batchBusy && !selected.isEmpty());
+        count.setText(total == 0 || selecting ? "" : ui.context.getString(header.songs
+                ? R.string.library_song_count : R.string.library_group_count, total));
+        search.setVisibility(selecting ? View.GONE : View.VISIBLE);
+        filters.setVisibility(header.showGroups && !selecting ? View.VISIBLE : View.GONE);
+    }
+
+    private record Header(String heading, boolean filtered, boolean showGroups, boolean canGoBack,
+                          boolean allowLocate, boolean allowCreate, int size, boolean songs) { }
+
     void animateNavigation(boolean forward) { navigationOffset = forward ? 12 : -12; }
+
+    void reloadCovers() { adapter.notifyItemRangeChanged(0, adapter.getItemCount()); }
 
     List<MusicCatalog.Song> visibleSongs() {
         List<MusicCatalog.Song> songs = new ArrayList<>();
@@ -227,8 +296,7 @@ final class LibraryScreen {
     }
 
     boolean containsSong(long id) {
-        for (Row row : adapter.getCurrentList()) if (row.song != null && row.song.id() == id) return true;
-        return false;
+        return adapter.songPosition(id) != RecyclerView.NO_POSITION;
     }
 
     void reveal(long id) {
@@ -236,15 +304,11 @@ final class LibraryScreen {
     }
 
     private boolean scrollTo(long id) {
-        List<Row> rows = adapter.getCurrentList();
-        for (int index = 0; index < rows.size(); index++) {
-            MusicCatalog.Song song = rows.get(index).song;
-            if (song == null || song.id() != id) continue;
-            int margin = index == 0 ? 0 : Math.max(0, (list.getHeight() - ui.dp(68)) / 2);
-            ui.scrollTo(list, layout, index, margin);
-            return true;
-        }
-        return false;
+        int index = adapter.songPosition(id);
+        if (index == RecyclerView.NO_POSITION) return false;
+        int margin = index == 0 ? 0 : Math.max(0, (list.getHeight() - ui.dp(68)) / 2);
+        ui.scrollTo(list, layout, index, margin);
+        return true;
     }
 
     void hideKeyboard() {
@@ -254,8 +318,11 @@ final class LibraryScreen {
     }
 
     private final class SongAdapter extends ListAdapter<Row, RowHolder> {
+        static final Object SELECTION = new Object();
+        private static final int LARGE_LIST = 1024;
         private final CoverImages covers;
         private final Actions actions;
+        private final Map<Long, Integer> songPositions = new HashMap<>();
 
         SongAdapter(CoverImages covers, Actions actions) {
             super(new DiffUtil.ItemCallback<>() {
@@ -264,6 +331,32 @@ final class LibraryScreen {
             });
             this.covers = covers;
             this.actions = actions;
+        }
+
+        @Override public void onCurrentListChanged(List<Row> previous, List<Row> current) {
+            songPositions.clear();
+            for (int i = 0; i < current.size(); i++) {
+                MusicCatalog.Song song = current.get(i).song;
+                if (song != null) songPositions.put(song.id(), i);
+            }
+        }
+
+        int songPosition(long id) { return songPositions.getOrDefault(id, RecyclerView.NO_POSITION); }
+
+        boolean requiresReplacement(List<Row> next) {
+            // A full reversal makes diffing expensive. Keep ordinary insertions and removals incremental.
+            int smaller = Math.min(songPositions.size(), next.size());
+            if (smaller < LARGE_LIST || next.get(0).song == null) return false;
+            int previousPosition = -1;
+            int retained = 0;
+            for (Row row : next) {
+                int position = songPosition(row.song.id());
+                if (position == RecyclerView.NO_POSITION) continue;
+                if (position < previousPosition) return true;
+                previousPosition = position;
+                retained++;
+            }
+            return retained < smaller / 2;
         }
 
         @Override public RowHolder onCreateViewHolder(ViewGroup parent, int viewType) {
@@ -289,7 +382,13 @@ final class LibraryScreen {
             row.addView(favorite, new LinearLayout.LayoutParams(ui.dp(18), ui.dp(18)));
             ImageButton more = ui.icon(R.drawable.ic_more, "更多操作", () -> { });
             row.addView(more, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
-            RowHolder holder = new RowHolder(row, cover, name, subtitle, favorite, more);
+            CheckBox check = new CheckBox(ui.context);
+            check.setClickable(false);
+            check.setFocusable(false);
+            check.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            check.setButtonTintList(ColorStateList.valueOf(ui.color(R.color.music_primary)));
+            row.addView(check, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
+            RowHolder holder = new RowHolder(row, cover, name, subtitle, favorite, more, check);
             ui.clickable(row, () -> {
                 int position = holder.getBindingAdapterPosition();
                 if (position != RecyclerView.NO_POSITION) actions.open(getItem(position));
@@ -298,6 +397,10 @@ final class LibraryScreen {
                 int position = holder.getBindingAdapterPosition();
                 if (position != RecyclerView.NO_POSITION) actions.more(anchor, getItem(position));
             });
+            row.setOnLongClickListener(view -> {
+                int position = holder.getBindingAdapterPosition();
+                return position != RecyclerView.NO_POSITION && actions.select(getItem(position));
+            });
             return holder;
         }
 
@@ -305,15 +408,32 @@ final class LibraryScreen {
             Row row = getItem(position);
             holder.name.setText(row.title);
             holder.name.setTypeface(null, row.current ? Typeface.BOLD : Typeface.NORMAL);
-            holder.name.setTextColor(ui.color(row.current ? R.color.music_on_primary_container : R.color.music_on_surface));
             holder.subtitle.setText(row.subtitle);
             holder.subtitle.setVisibility(row.subtitle.isEmpty() ? View.GONE : View.VISIBLE);
-            holder.itemView.setBackground(row.current ? ui.surface(R.color.music_primary_container, 16) : null);
-            holder.itemView.setSelected(row.current);
+            holder.itemView.setLongClickable(row.song != null);
             holder.favorite.setVisibility(row.favorite ? View.VISIBLE : View.GONE);
-            holder.more.setVisibility(row.folder == null ? View.VISIBLE : View.INVISIBLE);
             holder.more.setContentDescription(row.title + " · 更多操作");
             covers.show(holder.cover, row.song == null ? "" : row.song.cover(), row.icon);
+            bindSelection(holder, row);
+        }
+
+        @Override public void onBindViewHolder(RowHolder holder, int position, List<Object> payloads) {
+            if (!payloads.isEmpty() && payloads.stream().allMatch(value -> value == SELECTION)) {
+                bindSelection(holder, getItem(position));
+            } else super.onBindViewHolder(holder, position, payloads);
+        }
+
+        private void bindSelection(RowHolder holder, Row row) {
+            boolean choosing = selecting && row.song != null;
+            boolean checked = choosing && selected.contains(row.song.id());
+            boolean highlight = choosing ? checked : row.current;
+            holder.name.setTextColor(ui.color(highlight ? R.color.music_on_primary_container : R.color.music_on_surface));
+            holder.itemView.setBackground(highlight ? ui.surface(R.color.music_primary_container, 16) : null);
+            holder.itemView.setSelected(highlight);
+            ViewCompat.setStateDescription(holder.itemView, choosing ? (checked ? "已选中" : "未选中") : null);
+            holder.more.setVisibility(choosing ? View.GONE : row.folder == null ? View.VISIBLE : View.INVISIBLE);
+            holder.check.setVisibility(choosing ? View.VISIBLE : View.GONE);
+            holder.check.setChecked(checked);
         }
 
         @Override public void onViewRecycled(RowHolder holder) { covers.cancel(holder.cover); }
@@ -325,13 +445,15 @@ final class LibraryScreen {
         final TextView subtitle;
         final ImageView favorite;
         final ImageButton more;
-        RowHolder(View item, ImageView cover, TextView name, TextView subtitle, ImageView favorite, ImageButton more) {
+        final CheckBox check;
+        RowHolder(View item, ImageView cover, TextView name, TextView subtitle, ImageView favorite, ImageButton more, CheckBox check) {
             super(item);
             this.cover = cover;
             this.name = name;
             this.subtitle = subtitle;
             this.favorite = favorite;
             this.more = more;
+            this.check = check;
         }
     }
 }

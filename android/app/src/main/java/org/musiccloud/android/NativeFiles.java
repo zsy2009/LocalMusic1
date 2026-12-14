@@ -29,9 +29,11 @@ final class NativeFiles {
     private final ContentResolver resolver;
     private final AppCompatActivity activity;
     private final ActivityResultLauncher<String[]> open;
+    private final ActivityResultLauncher<String[]> openOne;
     private final ActivityResultLauncher<Intent> create;
     private Consumer<List<Uri>> selection;
     private Consumer<Uri> destination;
+    private Consumer<Uri> singleSelection;
 
     NativeFiles(AppCompatActivity activity) {
         this.activity = activity;
@@ -41,12 +43,27 @@ final class NativeFiles {
             selection = null;
             if (callback != null) callback.accept(files == null ? Collections.emptyList() : files);
         });
+        openOne = activity.registerForActivityResult(new ActivityResultContracts.OpenDocument(), file -> {
+            var callback = singleSelection;
+            singleSelection = null;
+            if (callback != null && file != null) callback.accept(file);
+        });
         create = activity.registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
             var callback = destination;
             destination = null;
             Intent data = result.getData();
             if (callback != null) callback.accept(result.getResultCode() == Activity.RESULT_OK && data != null ? data.getData() : null);
         });
+    }
+
+    void pickOne(String[] types, Consumer<Uri> callback) {
+        if (singleSelection != null) return;
+        singleSelection = callback;
+        try { openOne.launch(types); }
+        catch (android.content.ActivityNotFoundException error) {
+            singleSelection = null;
+            Toast.makeText(activity, "系统文件选择器不可用。", Toast.LENGTH_SHORT).show();
+        }
     }
 
     void pick(String[] types, Consumer<List<Uri>> callback) {
