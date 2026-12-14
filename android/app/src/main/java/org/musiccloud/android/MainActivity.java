@@ -115,6 +115,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
     private MusicCatalog.Song current;
     private Selection pending;
     private boolean shown;
+    private boolean exitRequested;
     private boolean playerOpen;
     private boolean restorePlayerOpen;
     private boolean lyricsOpen;
@@ -262,11 +263,13 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         workers.shutdownNow();
         covers.close();
         coverSettings.close();
+        if (exitRequested) api.cancelRequests();
         main.removeCallbacksAndMessages(null);
         super.onDestroy();
     }
 
     private void networkAvailable() {
+        if (exitRequested) return;
         api.networkChanged();
         if (!shown) return;
         if (recoveringLogin) bootstrap(null, null);
@@ -278,7 +281,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
     }
 
     private void checkAccount() {
-        if (account != null && account != api.activeAccount() && !isDestroyed()) endSession("请重新登录。");
+        if (!exitRequested && account != null && account != api.activeAccount() && !isDestroyed()) endSession("请重新登录。");
     }
 
     private void showLogin(String message) {
@@ -913,7 +916,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
     }
 
     private void playbackChanged() {
-        if (account == null || playback == null) return;
+        if (exitRequested || account == null || playback == null) return;
         MediaController controller = player.controller();
         MediaItem item = controller == null ? null : controller.getCurrentMediaItem();
         MusicCatalog.Song song = item == null ? null : selectedSong(item);
@@ -1360,6 +1363,16 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         endSession("");
     }
 
+    void exitApplication() {
+        if (isFinishing() || exitRequested) return;
+        exitRequested = true;
+        shown = false;
+        pending = null;
+        player.close();
+        PlaybackService.stopForAppExit(this);
+        finishAndRemoveTask();
+    }
+
     private void endSession(String message) {
         stopRhythm();
         coverSettings.accountEnded();
@@ -1419,14 +1432,16 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
 
     <T> void request(Work<T> work, Consumer<T> success, Consumer<String> failure) {
         MusicCloudApi.Account owner = account;
-        if (owner == null || owner != api.activeAccount()) return;
+        if (exitRequested || owner == null || owner != api.activeAccount()) return;
         workers.execute(() -> {
             try {
                 T value = work.run(owner);
-                main.post(() -> { if (!isDestroyed() && account == owner && owner == api.activeAccount()) success.accept(value); });
+                main.post(() -> {
+                    if (!exitRequested && !isDestroyed() && account == owner && owner == api.activeAccount()) success.accept(value);
+                });
             } catch (Exception error) {
                 main.post(() -> {
-                    if (isDestroyed() || account != owner) return;
+                    if (exitRequested || isDestroyed() || account != owner) return;
                     if (owner != api.activeAccount()) endSession(MusicCloudApi.describe(error));
                     else failure.accept(MusicCloudApi.describe(error));
                 });

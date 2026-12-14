@@ -8,6 +8,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 
+import androidx.annotation.MainThread;
 import androidx.annotation.OptIn;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
@@ -35,6 +36,7 @@ import androidx.media3.session.SessionResult;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -54,6 +56,8 @@ public final class PlaybackService extends MediaSessionService {
     static final String MEDIA_ID = "mediaId";
     static final String QUALITY = "quality";
     private static final List<String> QUALITIES = Arrays.asList("original", "hires", "lossless", "high", "standard");
+    // The activity and this service share the same process and main looper.
+    private static WeakReference<PlaybackService> running = new WeakReference<>(null);
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService reporter = Executors.newSingleThreadExecutor();
@@ -135,6 +139,7 @@ public final class PlaybackService extends MediaSessionService {
         syncAccount();
         player.addListener(new Player.Listener() {
             @Override public void onEvents(Player state, Player.Events events) {
+                if (session == null) return;
                 if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_TIMELINE_CHANGED,
                         Player.EVENT_REPEAT_MODE_CHANGED, Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED,
                         Player.EVENT_PLAYBACK_STATE_CHANGED)) {
@@ -160,6 +165,7 @@ public final class PlaybackService extends MediaSessionService {
             }
 
             @Override public void onPlayerError(PlaybackException error) {
+                if (session == null) return;
                 MediaItem item = player.getCurrentMediaItem();
                 if (item == null || item.localConfiguration == null) return;
                 if (httpStatus(error) == 503 && !"original".equals(requestedQuality(item))) {
@@ -178,6 +184,19 @@ public final class PlaybackService extends MediaSessionService {
             main.removeCallbacks(resumeStream);
             player.prepare();
         });
+        running = new WeakReference<>(this);
+    }
+
+    @MainThread static void stopForAppExit(Context context) {
+        PlaybackService service = running.get();
+        if (service == null) {
+            context.stopService(new Intent(context, PlaybackService.class));
+            return;
+        }
+        // Release the session first so controllers such as the lock screen disconnect too.
+        service.releasePlayback();
+        service.stopForeground(STOP_FOREGROUND_REMOVE);
+        service.stopSelf();
     }
 
     @Override public MediaSession onGetSession(MediaSession.ControllerInfo controller) {
@@ -350,15 +369,23 @@ public final class PlaybackService extends MediaSessionService {
     }
 
     @Override public void onDestroy() {
+        if (running.get() == this) running.clear();
+        releasePlayback();
+        super.onDestroy();
+    }
+
+    private void releasePlayback() {
+        if (session == null) return;
         api.unwatchAccount(accountChanged);
         networkChanges.close();
         main.removeCallbacksAndMessages(null);
-        session.release();
+        MediaSession released = session;
         session = null;
+        account = null;
+        released.release();
         artwork.close();
         reporter.shutdownNow();
         new Thread(transport::close, "MusicCloudPlaybackDisconnect").start();
         player.release();
-        super.onDestroy();
     }
 }

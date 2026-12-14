@@ -100,6 +100,11 @@ final class AccountScreen {
         ui.add(panel, ui.textButton("退出登录", () -> ui.dialog("退出登录？")
                 .setPositiveButton("退出", (dialog, which) -> activity.signOut())
                 .setNegativeButton(android.R.string.cancel, null).show()), 16);
+        ui.add(panel, ui.textButton(activity.getString(R.string.exit_app), () ->
+                ui.dialog(activity.getString(R.string.exit_app_prompt))
+                        .setMessage(R.string.exit_app_message)
+                        .setPositiveButton(R.string.exit_app, (dialog, which) -> activity.exitApplication())
+                        .setNegativeButton(android.R.string.cancel, null).show()), 4);
         update();
     }
 

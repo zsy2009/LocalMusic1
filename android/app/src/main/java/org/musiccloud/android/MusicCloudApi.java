@@ -214,6 +214,11 @@ final class MusicCloudApi {
 
     void clearImages() throws IOException { images.cache().evictAll(); }
 
+    void cancelRequests() {
+        // The image client shares the API client's dispatcher.
+        client.dispatcher().cancelAll();
+    }
+
     void networkChanged() {
         client.dispatcher().executorService().execute(() -> client.connectionPool().evictAll());
     }
