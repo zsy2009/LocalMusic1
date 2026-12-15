@@ -1,0 +1,105 @@
+package org.musiccloud.android;
+
+import android.app.Activity;
+import android.graphics.Rect;
+import android.view.View;
+
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
+
+import java.lang.reflect.Proxy;
+import java.util.List;
+
+import static org.junit.Assert.*;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 35, qualifiers = "w418dp-h975dp-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+public class PlaybackSpacingTest {
+    @Test public void hiddenRowsReleaseSpaceWithoutMovingPortraitTransport() throws Exception {
+        try (var controller = Robolectric.buildActivity(Activity.class).setup()) {
+            Activity activity = controller.get();
+            activity.setTheme(R.style.MusicCloudTheme);
+            NativeViews ui = new NativeViews(activity, new ThemeColors(activity, ""), () -> false);
+            var actions = (PlaybackScreen.Actions) Proxy.newProxyInstance(getClass().getClassLoader(),
+                    new Class<?>[]{PlaybackScreen.Actions.class}, (proxy, method, args) -> null);
+            try (CoverImages covers = new CoverImages(MusicCloudApi.get(activity))) {
+                PlaybackScreen screen = new PlaybackScreen(ui, covers, actions);
+                screen.song(new MusicCatalog.Song(1, "New Soul", List.of("Yael Naim"), "Yael Naim",
+                        "", "", 225000, false, false, 0));
+                for (boolean lyrics : new boolean[]{false, true}) {
+                    screen.showLyrics(lyrics);
+                    for (int[] size : new int[][]{{418, 930}, {320, 560}, {720, 360}}) {
+                        checkPanel(screen, ui, size[0], size[1]);
+                    }
+                }
+            }
+        }
+    }
+
+    private static void checkPanel(PlaybackScreen screen, NativeViews ui, int width, int height) throws Exception {
+        View panel = child(screen, "controls");
+        View status = child(screen, "playerStatus");
+        View rhythm = child(screen, "fullRhythm");
+        View seek = child(screen, "seek");
+        View play = child(screen, "play");
+        View body = child(screen, screen.lyricsVisible() ? "lyricPage" : "artPage");
+        screen.rhythmPreference(true, false);
+        screen.controls(true, true, 0, false, "无损", "正在缓冲…");
+        layout(screen.view, ui.dp(width), ui.dp(height));
+        int expanded = panel.getHeight();
+        int bodyHeight = body.getHeight();
+        Rect originalSeek = bounds(screen, seek);
+        Rect originalPlay = bounds(screen, play);
+        int statusHeight = status.getHeight();
+        assertTrue(statusHeight >= ui.dp(20));
+        assertEquals(ui.dp(22), rhythm.getHeight());
+
+        for (int state : new int[]{1, 0, 2, 3, 0}) {
+            boolean buffering = (state & 1) != 0;
+            boolean enabled = (state & 2) != 0;
+            screen.rhythmPreference(enabled, false);
+            screen.controls(true, true, 0, false, "无损", buffering ? "正在缓冲…" : "");
+            layout(screen.view, ui.dp(width), ui.dp(height));
+            assertEquals(buffering ? View.VISIBLE : View.GONE, status.getVisibility());
+            assertEquals(enabled ? View.VISIBLE : View.GONE, rhythm.getVisibility());
+            int saved = (buffering ? 0 : statusHeight) + (enabled ? 0 : ui.dp(24)) + (state == 0 ? ui.dp(8) : 0);
+            assertEquals(expanded - saved, panel.getHeight());
+            if (state == 0) assertEquals(ui.dp(2), seek.getTop());
+            if (width < height) {
+                assertEquals(originalSeek, bounds(screen, seek));
+                assertEquals(originalPlay, bounds(screen, play));
+                assertEquals(bodyHeight + saved, body.getHeight());
+            }
+            if (!screen.lyricsVisible() && width == 418) {
+                int gap = bounds(screen, panel).top - bounds(screen, child(screen, "quality")).bottom;
+                assertTrue("Gap above panel in pixels: " + gap, gap > 0 && gap <= ui.dp(48));
+            }
+        }
+        screen.controls(false, true, 0, false, "", "");
+        assertEquals(View.GONE, child(screen, "quality").getVisibility());
+    }
+
+    private static View child(PlaybackScreen screen, String name) throws Exception {
+        var field = PlaybackScreen.class.getDeclaredField(name);
+        field.setAccessible(true);
+        return (View) field.get(screen);
+    }
+
+    private static Rect bounds(PlaybackScreen screen, View view) {
+        Rect rect = new Rect();
+        view.getDrawingRect(rect);
+        screen.view.offsetDescendantRectToMyCoords(view, rect);
+        return rect;
+    }
+
+    private static void layout(View root, int width, int height) {
+        root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY));
+        root.layout(0, 0, width, height);
+    }
+}
