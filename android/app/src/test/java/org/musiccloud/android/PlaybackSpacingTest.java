@@ -12,6 +12,7 @@ import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
 
 import java.lang.reflect.Proxy;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.Assert.*;
@@ -20,7 +21,7 @@ import static org.junit.Assert.*;
 @Config(sdk = 35, qualifiers = "w418dp-h975dp-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class PlaybackSpacingTest {
-    @Test public void hiddenRowsReleaseSpaceWithoutMovingPortraitTransport() throws Exception {
+    @Test public void collapsingPanelKeepsArtworkMetadataAndPortraitTransportInPlace() throws Exception {
         try (var controller = Robolectric.buildActivity(Activity.class).setup()) {
             Activity activity = controller.get();
             activity.setTheme(R.style.MusicCloudTheme);
@@ -33,10 +34,14 @@ public class PlaybackSpacingTest {
                         "", "", 225000, false, false, 0));
                 for (boolean lyrics : new boolean[]{false, true}) {
                     screen.showLyrics(lyrics);
-                    for (int[] size : new int[][]{{418, 930}, {320, 560}, {720, 360}}) {
+                    for (int[] size : new int[][]{{418, 930}, {320, 560}, {720, 360}, {390, 840}}) {
                         checkPanel(screen, ui, size[0], size[1]);
                     }
                 }
+                screen.showLyrics(false);
+                screen.song(new MusicCatalog.Song(2, "A long song title that wraps onto a second line",
+                        List.of("An artist name spanning more than one line"), "", "", "", 200000, false, false, 0));
+                checkPanel(screen, ui, 360, 680);
             }
         }
     }
@@ -55,11 +60,12 @@ public class PlaybackSpacingTest {
         int bodyHeight = body.getHeight();
         Rect originalSeek = bounds(screen, seek);
         Rect originalPlay = bounds(screen, play);
+        List<Rect> originalDetails = metadataBounds(screen);
         int statusHeight = status.getHeight();
         assertTrue(statusHeight >= ui.dp(20));
         assertEquals(ui.dp(22), rhythm.getHeight());
 
-        for (int state : new int[]{1, 0, 2, 3, 0}) {
+        for (int state : new int[]{1, 0, 2, 3, 0, 3, 2, 1, 0}) {
             boolean buffering = (state & 1) != 0;
             boolean enabled = (state & 2) != 0;
             screen.rhythmPreference(enabled, false);
@@ -73,15 +79,31 @@ public class PlaybackSpacingTest {
             if (width < height) {
                 assertEquals(originalSeek, bounds(screen, seek));
                 assertEquals(originalPlay, bounds(screen, play));
-                assertEquals(bodyHeight + saved, body.getHeight());
+                assertEquals(bodyHeight + (screen.lyricsVisible() ? saved : 0), body.getHeight());
             }
+            assertEquals(originalDetails, metadataBounds(screen));
             if (!screen.lyricsVisible() && width == 418) {
                 int gap = bounds(screen, panel).top - bounds(screen, child(screen, "quality")).bottom;
-                assertTrue("Gap above panel in pixels: " + gap, gap > 0 && gap <= ui.dp(48));
+                assertTrue("Gap above expanded panel: " + gap, gap > saved && gap - saved <= ui.dp(48));
             }
         }
         screen.controls(false, true, 0, false, "", "");
+        layout(screen.view, ui.dp(width), ui.dp(height));
         assertEquals(View.GONE, child(screen, "quality").getVisibility());
+        if (!screen.lyricsVisible()) {
+            assertEquals(originalDetails.subList(0, originalDetails.size() - 1), metadataBounds(screen));
+        }
+    }
+
+    private static List<Rect> metadataBounds(PlaybackScreen screen) throws Exception {
+        List<Rect> result = new ArrayList<>();
+        if (!screen.lyricsVisible()) {
+            for (String name : List.of("cover", "title", "artist", "album", "quality")) {
+                View view = child(screen, name);
+                if (view.getVisibility() == View.VISIBLE) result.add(bounds(screen, view));
+            }
+        }
+        return result;
     }
 
     private static View child(PlaybackScreen screen, String name) throws Exception {

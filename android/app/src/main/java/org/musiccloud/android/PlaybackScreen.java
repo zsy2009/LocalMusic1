@@ -12,7 +12,6 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
-import android.widget.Space;
 import android.widget.TextView;
 
 import androidx.recyclerview.widget.LinearLayoutManager;
@@ -33,6 +32,8 @@ import static org.musiccloud.android.NativeViews.FILL;
 import static org.musiccloud.android.NativeViews.WRAP;
 
 final class PlaybackScreen {
+    private static final int EXPANDED_PADDING_DP = 10;
+
     interface Actions {
         void open(boolean open);
         void toggle();
@@ -154,16 +155,13 @@ final class PlaybackScreen {
 
         FrameLayout body = new FrameLayout(ui.context);
         trackDetails = ui.column();
-        trackDetails.setGravity(Gravity.CENTER);
+        trackDetails.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         trackDetails.setPadding(ui.dp(20), ui.dp(10), ui.dp(20), ui.dp(14));
-        // Share spare height around the artwork instead of leaving it all above the controls.
-        artworkGap(2);
         cover = ui.cover(26);
         trackDetails.addView(cover, iconSize(92));
-        trackDetails.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+        cover.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             if (right - left != oldRight - oldLeft) showArtwork();
         });
-        artworkGap(1);
         title = ui.title("", 28);
         title.setGravity(Gravity.CENTER);
         NativeViews.truncate(title, 2);
@@ -182,15 +180,24 @@ final class PlaybackScreen {
                 Math.max(ui.dp(36), quality.getLineHeight() + ui.dp(8)));
         qualityParams.topMargin = ui.dp(4);
         trackDetails.addView(quality, qualityParams);
-        artworkGap(1);
         ScrollView artworkScroll = new ScrollView(ui.context) {
             @Override protected void onMeasure(int widthSpec, int heightSpec) {
-                int available = Math.min(artworkWidth(MeasureSpec.getSize(widthSpec)), MeasureSpec.getSize(heightSpec) - ui.dp(184));
-                int size = Math.max(ui.dp(72), available);
-                ViewGroup.LayoutParams artwork = cover.getLayoutParams();
-                if (artwork.width != size) {
+                int width = MeasureSpec.getSize(widthSpec) - trackDetails.getPaddingLeft() - trackDetails.getPaddingRight();
+                int available = MeasureSpec.getSize(heightSpec) - trackDetails.getPaddingTop() - trackDetails.getPaddingBottom()
+                        - ui.dp(14) - textHeight(title, width) - textHeight(artist, width)
+                        - (album.getVisibility() == GONE ? 0 : textHeight(album, width))
+                        - qualityParams.height - qualityParams.topMargin;
+                int size = Math.max(ui.dp(72), Math.min(ui.dp(400), Math.min(width, available)));
+                int spare = Math.max(0, available - size);
+                int gap = Math.min(ui.dp(20), spare / 3);
+                LinearLayout.LayoutParams artwork = (LinearLayout.LayoutParams) cover.getLayoutParams();
+                LinearLayout.LayoutParams heading = (LinearLayout.LayoutParams) title.getLayoutParams();
+                int top = (spare - gap) * 3 / 4;
+                if (artwork.width != size || artwork.topMargin != top || heading.topMargin != ui.dp(14) + gap) {
                     artwork.width = size;
                     artwork.height = size;
+                    artwork.topMargin = top;
+                    heading.topMargin = ui.dp(14) + gap;
                     cover.forceLayout();
                     trackDetails.forceLayout();
                 }
@@ -329,17 +336,16 @@ final class PlaybackScreen {
 
     private LinearLayout.LayoutParams iconSize(float dp) { return new LinearLayout.LayoutParams(ui.dp(dp), ui.dp(dp)); }
 
-    private void artworkGap(float weight) {
-        trackDetails.addView(new Space(ui.context), new LinearLayout.LayoutParams(0, 0, weight));
-    }
-
-    private int artworkWidth(int width) {
-        return Math.min(ui.dp(400), width - trackDetails.getPaddingLeft() - trackDetails.getPaddingRight());
+    private static int textHeight(TextView text, int width) {
+        int mode = text.getLayoutParams().width == FILL ? View.MeasureSpec.EXACTLY : View.MeasureSpec.AT_MOST;
+        text.measure(View.MeasureSpec.makeMeasureSpec(Math.max(0, width), mode),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        return text.getMeasuredHeight();
     }
 
     private void updateControlsPadding() {
         boolean compact = playerStatus.getVisibility() == View.GONE && fullRhythm.getVisibility() == View.GONE;
-        controls.setPadding(ui.dp(12), ui.dp(compact ? 2 : 10), ui.dp(12), ui.dp(7));
+        controls.setPadding(ui.dp(12), ui.dp(compact ? 2 : EXPANDED_PADDING_DP), ui.dp(12), ui.dp(7));
     }
 
     private TextView metadataLink(int textSize, int lines, Runnable action) {
@@ -361,12 +367,9 @@ final class PlaybackScreen {
         return params;
     }
 
-    private static final class PlayerContent extends LinearLayout {
-        private final NativeViews ui;
-
+    private final class PlayerContent extends LinearLayout {
         PlayerContent(NativeViews ui, View body, View dock) {
             super(ui.context);
-            this.ui = ui;
             setOrientation(VERTICAL);
             setGravity(Gravity.CENTER_HORIZONTAL);
             addView(body, new LayoutParams(FILL, 0, 1));
@@ -375,10 +378,20 @@ final class PlaybackScreen {
             addView(dock, dockParams);
         }
 
+        private int collapsedHeight(View row) {
+            if (row.getVisibility() != GONE) return 0;
+            LayoutParams params = (LayoutParams) row.getLayoutParams();
+            return params.height + params.topMargin + params.bottomMargin;
+        }
+
         @Override protected void onMeasure(int widthSpec, int heightSpec) {
             int width = MeasureSpec.getSize(widthSpec);
             boolean sideBySide = width >= ui.dp(600) && width > MeasureSpec.getSize(heightSpec);
             setOrientation(sideBySide ? HORIZONTAL : VERTICAL);
+            // Only the artwork uses the expanded dock as its reference. Lyrics take the full viewport.
+            FrameLayout.LayoutParams art = (FrameLayout.LayoutParams) artPage.getLayoutParams();
+            art.bottomMargin = sideBySide ? 0 : collapsedHeight(playerStatus) + collapsedHeight(fullRhythm)
+                    + ui.dp(EXPANDED_PADDING_DP) - controls.getPaddingTop();
             LayoutParams body = (LayoutParams) getChildAt(0).getLayoutParams();
             body.width = sideBySide ? 0 : FILL;
             body.height = sideBySide ? FILL : 0;
@@ -423,9 +436,7 @@ final class PlaybackScreen {
     }
 
     private void showArtwork() {
-        // A height change during buffering must not restart the image request.
-        covers.show(cover, displayedSong == null ? "" : displayedSong.cover(), R.drawable.ic_music_note,
-                artworkWidth(trackDetails.getWidth()));
+        covers.show(cover, displayedSong == null ? "" : displayedSong.cover(), R.drawable.ic_music_note, cover.getWidth());
     }
 
     void reloadCovers() {
