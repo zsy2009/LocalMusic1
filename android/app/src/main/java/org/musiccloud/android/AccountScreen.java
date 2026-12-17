@@ -10,6 +10,8 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import androidx.appcompat.app.AlertDialog;
+
 import com.google.android.material.materialswitch.MaterialSwitch;
 
 import org.json.JSONObject;
@@ -29,6 +31,8 @@ final class AccountScreen {
     private final TextView username;
     private final ImageView avatar;
     private final TextView preferred;
+    private AlertDialog qualityDialog;
+    private CharSequence[] qualityLabels;
     private final MaterialSwitch visualizer;
     private final TextView motionSummary;
     private final TextView coverLocation;
@@ -168,7 +172,7 @@ final class AccountScreen {
         name.setText(text(profile, "Nickname"));
         username.setText(text(profile, "Username"));
         activity.covers.show(avatar, text(profile, "AvatarUrl"), R.drawable.ic_person);
-        detail(preferred, MainActivity.qualityLabel(activity.preferredQuality()));
+        refreshQuality();
         detail(weather, WeatherRegion.profilePath(profile));
     }
 
@@ -235,13 +239,24 @@ final class AccountScreen {
         });
     }
 
+    void refreshQuality() {
+        detail(preferred, activity.audioQuality().label(activity.preferredQuality()));
+        if (qualityDialog != null) {
+            qualityLabels[0] = activity.audioQuality().label("original");
+            qualityDialog.getListView().invalidateViews();
+        }
+    }
+
     private void chooseQuality() {
-        int selected = java.util.Arrays.asList(MainActivity.QUALITY_KEYS).indexOf(activity.preferredQuality());
-        ui.dialog("默认音质").setSingleChoiceItems(MainActivity.QUALITY_NAMES, selected, (dialog, index) -> {
-            activity.setPreferredQuality(MainActivity.QUALITY_KEYS[index]);
-            detail(preferred, MainActivity.QUALITY_NAMES[index]);
+        activity.loadAudioQuality(false);
+        int selected = AudioQuality.KEYS.indexOf(activity.preferredQuality());
+        qualityLabels = activity.audioQuality().labels(AudioQuality.KEYS);
+        qualityDialog = ui.dialog("默认音质").setSingleChoiceItems(qualityLabels, selected, (dialog, index) -> {
+            activity.setPreferredQuality(AudioQuality.KEYS.get(index));
+            detail(preferred, qualityLabels[index].toString());
             dialog.dismiss();
-        }).setNegativeButton(android.R.string.cancel, null).show();
+        }).setNegativeButton(android.R.string.cancel, null)
+                .setOnDismissListener(dialog -> qualityDialog = null).show();
     }
 
     private void chooseTheme() {

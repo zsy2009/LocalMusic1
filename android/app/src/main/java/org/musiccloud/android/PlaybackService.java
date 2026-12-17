@@ -155,6 +155,9 @@ public final class PlaybackService extends MediaSessionService {
                 if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) reportedStats = false;
                 main.removeCallbacks(recordStats);
                 MediaItem item = state.getCurrentMediaItem();
+                if (item != null && events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) {
+                    PlaybackSource.remember(getSharedPreferences("native_preferences", MODE_PRIVATE), item);
+                }
                 if (item == null || !state.isPlaying()) return;
                 recoveryAttempts = 0;
                 if (!item.mediaId.equals(lastPlayed)) {
@@ -307,8 +310,8 @@ public final class PlaybackService extends MediaSessionService {
         player.replaceMediaItems(start, end, updated);
     }
 
-    private static MediaItem withQuality(MediaItem item, String quality) {
-        Bundle extras = new Bundle();
+    static MediaItem withQuality(MediaItem item, String quality) {
+        Bundle extras = item.mediaMetadata.extras == null ? new Bundle() : new Bundle(item.mediaMetadata.extras);
         extras.putString(QUALITY, quality);
         return item.buildUpon().setUri(PlaybackTransport.streamUri(item.mediaId, quality))
                 .setMediaMetadata(item.mediaMetadata.buildUpon().setExtras(extras).build()).build();

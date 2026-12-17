@@ -23,6 +23,7 @@ import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
 import androidx.annotation.OptIn;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.appcompat.app.AlertDialog;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
@@ -64,8 +65,6 @@ import static org.musiccloud.android.NativeViews.WRAP;
 
 @OptIn(markerClass = UnstableApi.class)
 public final class MainActivity extends AppCompatActivity implements LibraryScreen.Actions, PlaybackScreen.Actions {
-    static final String[] QUALITY_KEYS = { "original", "hires", "lossless", "high", "standard" };
-    static final String[] QUALITY_NAMES = { "原声", "Hi-Res", "无损", "高品质", "标准" };
     private static final long RHYTHM_INTERVAL_MS = 55;
 
     final Handler main = new Handler(Looper.getMainLooper());
@@ -114,6 +113,11 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
     private List<MusicCatalog.Song> playlistSongs = Collections.emptyList();
     private List<MusicCatalog.Playlist> playlists = Collections.emptyList();
     private MusicCatalog.Song current;
+    private AudioQuality qualityInfo = AudioQuality.UNKNOWN;
+    private boolean qualityLoading;
+    private boolean showQualityWhenLoaded;
+    private AlertDialog trackQualityDialog;
+    private int qualityRequest;
     private Selection pending;
     private boolean shown;
     private boolean exitRequested;
@@ -124,6 +128,8 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
     private boolean connecting;
     private boolean libraryLoaded;
     private boolean restoreAttempted;
+    private Location location;
+    private boolean returnToSource;
     private boolean songsLoading;
     private boolean favoritesLoading;
     private boolean playlistsLoading;
@@ -236,6 +242,10 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         super.onStart();
         shown = true;
         if (account != null) player.connect();
+        if (returnToSource && current != null && !playerOpen && !selectionMode && tab != R.id.nav_account) {
+            locate();
+        }
+        returnToSource = false;
         if (settings != null) {
             settings.refreshMotionSummary();
             if (tab == R.id.nav_account) settings.refreshNetworkInfo();
@@ -256,6 +266,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
 
     @Override protected void onStop() {
         shown = false;
+        returnToSource = current != null && !isChangingConfigurations();
         main.removeCallbacks(progress);
         stopRhythm();
         super.onStop();
@@ -452,6 +463,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
     private void selectTab(int selected) {
         boolean changed = selected != tab;
         if (changed) {
+            location = null;
             clearSelection();
             cancelSearchDelay();
             library.hideKeyboard();
@@ -523,6 +535,12 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
             playlistsLoading = false;
             if (revision != playlistRevision) { fetchPlaylists(); return; }
             playlists = result;
+            if (playlist != null) {
+                for (MusicCatalog.Playlist list : playlists) if (list.id() == playlist.id()) {
+                    playlist = list;
+                    break;
+                }
+            }
             renderLibrary(false);
         }, message -> { playlistsLoading = false; playlistsError = message; renderLibrary(false); });
     }
@@ -596,14 +614,37 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
             sortOrder(collectionId()).sort(rows);
             for (LibraryScreen.Row row : rows) visibleSongIds.add(row.song().id());
         }
+        Location target = location;
+        if (target != null && !target.source.sameView(viewSource())) location = target = null;
+        if (busy) target = null;
+        if (target != null) {
+            location = null;
+            if (!visibleSongIds.contains(target.song.id())) {
+                PlaybackSource fallback = PlaybackSource.home(target.song);
+                if (!target.source.equals(fallback)) {
+                    if (!error.isEmpty()) notify(error);
+                    showLocation(target.song, fallback, target.restoreQueue);
+                    return;
+                }
+                target = null;
+            } else {
+                library.reveal(target.song.id());
+            }
+        }
         boolean selectionChanged = selectedSongs.retainAll(visibleSongIds);
         if (selectionChanged) selectionRevision++;
         String message = busy ? "正在加载…" : !error.isEmpty() ? error : !filter.isEmpty() ? "没有找到匹配的歌曲"
                 : favorites ? "还没有喜欢的歌曲" : group == LibraryScreen.Group.PLAYLISTS && !nested ? "还没有歌单" : "这里没有歌曲";
         library.show(heading, query, group, !favorites && !nested, nested || !query.isEmpty(), current != null,
-                !favorites && !nested && group == LibraryScreen.Group.PLAYLISTS && filter.isEmpty(), rows, message, busy,
+                !favorites && !nested && group == LibraryScreen.Group.PLAYLISTS && filter.isEmpty(),
+                collectionId() >= 0, rows, message, busy,
                 !error.isEmpty(), reset);
         library.selection(selectionMode, selectedSongs, batchBusy, selectionChanged ? 0 : -1);
+        if (target != null && target.restoreQueue) {
+            List<MusicCatalog.Song> queue = new ArrayList<>(rows.size());
+            for (LibraryScreen.Row row : rows) queue.add(row.song());
+            playSelection(queue, target.song.id(), false);
+        }
     }
 
     private void addSongRows(List<LibraryScreen.Row> rows, Iterable<MusicCatalog.Song> source, String filter) {
@@ -649,6 +690,14 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
             saveSort(id, order);
             renderLibrary(true);
         }, () -> editSongOrder(id));
+    }
+
+    @Override public void review() {
+        if (searchPending) {
+            cancelSearchDelay();
+            renderLibrary(true);
+        }
+        library.reviewSongs();
     }
 
     private void editSongOrder(long id) {
@@ -722,6 +771,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         action(menu, "加入歌单", () -> extras.choosePlaylist(id -> batchSongs(id, "add", ids, revision)));
         if (source != 0) action(menu, "喜欢", () -> batchSongs(0, "add", ids, revision));
         if (source >= 0) {
+            action(menu, "AI 锐评", this::review);
             String label = source == 0 ? "从喜欢移除" : "从此歌单移除";
             action(menu, label, () -> ui.dialog(label + "？").setMessage("已选择 " + ids.size() + " 首歌曲。")
                     .setPositiveButton("移除", (dialog, which) -> batchSongs(source, "remove", ids, revision))
@@ -809,6 +859,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
 
     @Override public void open(LibraryScreen.Row row) {
         if (selectionMode) { select(row); return; }
+        location = null;
         library.hideKeyboard();
         if (row.song() != null) {
             List<MusicCatalog.Song> queue = library.visibleSongs();
@@ -827,23 +878,62 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
 
     @Override public void locate() {
         if (current == null) return;
+        open(false);
+        MediaController controller = player.controller();
+        MediaItem live = controller == null ? null : controller.getCurrentMediaItem();
+        MusicCatalog.Song song = byId.getOrDefault(current.id(), current);
+        showLocation(song, PlaybackSource.read(prefs, profile.optLong("UserID"), song, live), false);
+    }
+
+    private PlaybackSource viewSource() {
+        if (tab == R.id.nav_favorites) return new PlaybackSource(PlaybackSource.Kind.FAVORITES, 0, "", query);
+        if (songFilter != null) return new PlaybackSource(songFilter.field == SongField.ARTIST
+                ? PlaybackSource.Kind.ARTIST : PlaybackSource.Kind.ALBUM, 0, songFilter.name, query);
+        if (playlist != null) return new PlaybackSource(PlaybackSource.Kind.PLAYLIST, playlist.id(), playlist.name(), query);
+        if (folder != null) return new PlaybackSource(PlaybackSource.Kind.FOLDER, 0, folder, query);
+        return new PlaybackSource(PlaybackSource.Kind.SONGS, 0, "", query);
+    }
+
+    private record Location(MusicCatalog.Song song, PlaybackSource source, boolean restoreQueue) { }
+
+    private void showLocation(MusicCatalog.Song song, PlaybackSource source, boolean restoreQueue) {
+        location = null;
         clearSelection();
         cancelSearchDelay();
-        open(false);
-        boolean alreadyInLibrary = tab == R.id.nav_library;
-        if (!alreadyInLibrary) navigation.setSelectedItemId(R.id.nav_library);
         library.hideKeyboard();
-        boolean visible = alreadyInLibrary && library.containsSong(current.id());
-        if (!visible || (songFilter == null && group == LibraryScreen.Group.PLAYLISTS && playlist == null)) {
-            query = "";
-            playlist = null;
-            songFilter = null;
-            ++playlistRequest;
-            folder = current.folder().isEmpty() ? null : current.folder();
-            group = folder == null ? LibraryScreen.Group.SONGS : LibraryScreen.Group.FOLDERS;
+        int destination = source.kind() == PlaybackSource.Kind.FAVORITES ? R.id.nav_favorites : R.id.nav_library;
+        if (tab != destination) navigation.setSelectedItemId(destination);
+        boolean samePlaylist = playlist != null && playlist.id() == source.playlistId();
+        query = source.query();
+        if (destination == R.id.nav_library) {
+            folder = source.kind() == PlaybackSource.Kind.FOLDER ? source.name() : null;
+            songFilter = switch (source.kind()) {
+                case ARTIST -> new SongFilter(SongField.ARTIST, source.name());
+                case ALBUM -> new SongFilter(SongField.ALBUM, source.name());
+                default -> null;
+            };
+            group = switch (source.kind()) {
+                case FOLDER -> LibraryScreen.Group.FOLDERS;
+                case PLAYLIST -> LibraryScreen.Group.PLAYLISTS;
+                default -> LibraryScreen.Group.SONGS;
+            };
+            if (!samePlaylist) {
+                ++playlistRequest;
+                playlistLoading = false;
+                playlistSongs = Collections.emptyList();
+                playlist = null;
+            }
+            if (group == LibraryScreen.Group.PLAYLISTS) {
+                playlist = new MusicCatalog.Playlist(source.playlistId(), source.name());
+                for (MusicCatalog.Playlist list : playlists) if (list.id() == source.playlistId()) playlist = list;
+            }
         }
-        library.reveal(current.id());
-        renderLibrary(false);
+        location = new Location(song, viewSource(), restoreQueue);
+        if (source.kind() == PlaybackSource.Kind.PLAYLIST && !playlistLoading && (!samePlaylist || !playlistError.isEmpty())) {
+            fetchPlaylist();
+        } else if (destination == R.id.nav_favorites && !favoritesError.isEmpty() && !favoritesLoading) {
+            fetchFavorites();
+        } else renderLibrary(false);
     }
 
     @Override public void more(View anchor, LibraryScreen.Row row) {
@@ -879,7 +969,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         while (index < queue.size() && queue.get(index).id() != id) index++;
         if (index == queue.size()) return;
         restoreAttempted = true;
-        pending = new Selection(queue, index, play);
+        pending = new Selection(queue, index, play, viewSource());
         if (player.controller() == null) player.connect();
         else applySelection();
     }
@@ -890,7 +980,8 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         pending = null;
         String quality = preferredQuality();
         List<MediaItem> items = new ArrayList<>(choice.queue.size());
-        for (MusicCatalog.Song song : choice.queue) items.add(song.mediaItem(quality));
+        Bundle source = choice.source.metadata(profile.optLong("UserID"));
+        for (MusicCatalog.Song song : choice.queue) items.add(song.mediaItem(quality, source));
         player.controller().setVolume(muted ? 0f : 1f);
         player.play(items, choice.index, 0, choice.play, playerMode, speed);
     }
@@ -910,16 +1001,16 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         MediaController controller = player.controller();
         if (restoreAttempted || !libraryLoaded || controller == null || profile == null) return;
         restoreAttempted = true;
-        if (controller.getCurrentMediaItem() != null) return;
-        MusicCatalog.Song last = byId.get(profile.optLong("LastSongID"));
+        restorePlayback(controller.getCurrentMediaItem());
+    }
+
+    void restorePlayback(MediaItem live) {
+        long user = profile.optLong("UserID");
+        long previous = profile.optLong("LastSongID");
+        MusicCatalog.Song last = live == null ? byId.get(PlaybackSource.lastSong(prefs, user, previous)) : selectedSong(live);
+        if (last == null) last = byId.get(previous);
         if (last == null) { restorePlayerOpen = false; return; }
-        List<MusicCatalog.Song> queue = new ArrayList<>();
-        for (MusicCatalog.Song song : songs) if (song.folder().equals(last.folder())) queue.add(song);
-        if (tab == R.id.nav_library && query.isEmpty() && songFilter == null && playlist == null
-                && folder == null && group == LibraryScreen.Group.SONGS) {
-            library.reveal(last.id());
-        }
-        playSelection(queue, last.id(), false);
+        showLocation(last, PlaybackSource.read(prefs, user, last, live), live == null);
     }
 
     private void playbackChanged() {
@@ -933,10 +1024,16 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         playback.song(song);
         long id = song == null ? 0 : song.id();
         if (id != previous) {
+            resetAudioQuality();
+            settings.refreshQuality();
+            loadAudioQuality(false);
             lyricsRequested = false;
             ++lyricRequest;
             playback.lyrics(PlaybackScreen.Lyrics.EMPTY, "正在加载歌词…", false);
-            if (!playerOpen && id > 0 && tab == R.id.nav_library && library.containsSong(id)) library.reveal(id);
+            if (location != null && song != null && !location.restoreQueue) location = new Location(song, location.source, false);
+            if (!playerOpen && id > 0 && location == null && tab != R.id.nav_account
+                    && library.containsSong(id) && viewSource().sameView(PlaybackSource.read(prefs,
+                    profile.optLong("UserID"), song, item))) library.reveal(id);
             renderLibrary(false);
         }
         if (song != null && (playerOpen || restorePlayerOpen)) {
@@ -979,7 +1076,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
     }
 
     @Override public void songQuality() {
-        if (current != null) trackQuality(current);
+        loadAudioQuality(true);
     }
 
     private void openSongFilter(SongFilter filter) {
@@ -1050,7 +1147,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         String status = failure != null ? playbackError(failure) : controller.getPlaybackState() == Player.STATE_BUFFERING ? "正在缓冲…" : "";
         playback.controls(controller.getPlayWhenReady() && failure == null && controller.getPlaybackState() != Player.STATE_ENDED,
                 controller.getMediaItemCount() > 1, playerMode, current != null && liked.containsKey(current.id()),
-                quality.isEmpty() ? "" : qualityLabel(quality), status);
+                quality.isEmpty() ? "" : qualityInfo.label(quality), status);
     }
 
     private static String playbackError(androidx.media3.common.PlaybackException failure) {
@@ -1147,7 +1244,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         }
         action(menu, getString(R.string.locate_track), this::locate);
         action(menu, "加入歌单", () -> extras.addToPlaylist(song));
-        action(menu, "歌曲音质", () -> trackQuality(song));
+        action(menu, "歌曲音质", this::songQuality);
         action(menu, "播放速度", this::chooseSpeed);
         action(menu, muted ? "取消静音" : "静音", () -> {
             muted = !muted;
@@ -1164,26 +1261,55 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         menu.show();
     }
 
-    private void trackQuality(MusicCatalog.Song song) {
-        request(owner -> api.get(owner, "/api/song_info/" + song.id()), info -> {
-            if (current == null || current.id() != song.id()) return;
-            JSONArray available = info.optJSONArray("available_qualities");
-            List<String> options = new ArrayList<>();
-            options.add("original");
-            if (available != null) for (String key : QUALITY_KEYS) {
-                if (key.equals("original")) continue;
-                for (int i = 0; i < available.length(); i++) if (key.equals(available.optString(i))) { options.add(key); break; }
-            }
-            CharSequence[] labels = options.stream().map(MainActivity::qualityLabel).toArray(CharSequence[]::new);
-            ui.dialog("歌曲音质").setSingleChoiceItems(labels, options.indexOf(player.quality()), (dialog, selected) -> {
-                dialog.dismiss();
-                if (current == null || current.id() != song.id()) return;
-                Bundle args = new Bundle();
-                args.putString(PlaybackService.QUALITY, options.get(selected));
-                args.putString(PlaybackService.MEDIA_ID, Long.toString(song.id()));
-                player.command(PlaybackService.SET_QUALITY, args, result -> { });
-            }).setNegativeButton(android.R.string.cancel, null).show();
-        }, this::notify);
+    AudioQuality audioQuality() { return qualityInfo; }
+
+    private void resetAudioQuality() {
+        ++qualityRequest;
+        qualityInfo = AudioQuality.UNKNOWN;
+        qualityLoading = showQualityWhenLoaded = false;
+        if (trackQualityDialog != null) trackQualityDialog.dismiss();
+    }
+
+    void loadAudioQuality(boolean showDialog) {
+        if (current == null) return;
+        if (qualityInfo != AudioQuality.UNKNOWN) {
+            if (showDialog) showTrackQuality();
+            return;
+        }
+        showQualityWhenLoaded |= showDialog;
+        if (qualityLoading) return;
+        qualityLoading = true;
+        int sequence = ++qualityRequest;
+        long id = current.id();
+        request(owner -> new AudioQuality(api.get(owner, "/api/song_info/" + id)), info -> {
+            if (sequence != qualityRequest) return;
+            qualityLoading = false;
+            qualityInfo = info;
+            settings.refreshQuality();
+            updateControls();
+            if (showQualityWhenLoaded) showTrackQuality();
+            showQualityWhenLoaded = false;
+        }, message -> {
+            if (sequence != qualityRequest) return;
+            qualityLoading = false;
+            if (showQualityWhenLoaded) notify(message);
+            showQualityWhenLoaded = false;
+        });
+    }
+
+    private void showTrackQuality() {
+        long id = current.id();
+        List<String> options = qualityInfo.available;
+        trackQualityDialog = ui.dialog("歌曲音质").setSingleChoiceItems(qualityInfo.labels(options),
+                options.indexOf(player.quality()), (dialog, selected) -> {
+            dialog.dismiss();
+            if (current == null || current.id() != id) return;
+            Bundle args = new Bundle();
+            args.putString(PlaybackService.QUALITY, options.get(selected));
+            args.putString(PlaybackService.MEDIA_ID, Long.toString(id));
+            player.command(PlaybackService.SET_QUALITY, args, result -> { });
+        }).setNegativeButton(android.R.string.cancel, null)
+                .setOnDismissListener(dialog -> trackQualityDialog = null).show();
     }
 
     private void chooseSpeed() {
@@ -1230,11 +1356,6 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
 
     static void action(PopupMenu menu, String label, Runnable run) {
         menu.getMenu().add(label).setOnMenuItemClickListener(item -> { run.run(); return true; });
-    }
-
-    static String qualityLabel(String value) {
-        for (int i = 0; i < QUALITY_KEYS.length; i++) if (QUALITY_KEYS[i].equals(value)) return QUALITY_NAMES[i];
-        return QUALITY_NAMES[0];
     }
 
     String preferredQuality() { return prefs.getString("quality", "original"); }
@@ -1412,6 +1533,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         playlist = null;
         songFilter = null;
         current = null;
+        resetAudioQuality();
         pending = null;
         query = "";
         playerOpen = false;
@@ -1419,6 +1541,8 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         lyricsOpen = false;
         libraryLoaded = false;
         restoreAttempted = false;
+        location = null;
+        returnToSource = false;
         lyricsRequested = false;
         songsLoading = favoritesLoading = playlistsLoading = playlistLoading = false;
         songsError = favoritesError = playlistsError = playlistError = "";
@@ -1461,5 +1585,5 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
 
     interface Work<T> { T run(MusicCloudApi.Account owner) throws Exception; }
 
-    private record Selection(List<MusicCatalog.Song> queue, int index, boolean play) { }
+    private record Selection(List<MusicCatalog.Song> queue, int index, boolean play, PlaybackSource source) { }
 }

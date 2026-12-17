@@ -47,6 +47,7 @@ final class LibraryScreen {
         void back();
         void locate();
         void newPlaylist();
+        void review();
         void open(Row row);
         void more(View anchor, Row row);
         void sort();
@@ -80,6 +81,8 @@ final class LibraryScreen {
     private final TextView count;
     private final TextView status;
     private final TextInputLayout search;
+    private final LinearLayout searchBar;
+    private final View review;
     private final ImageButton back;
     private final ImageButton locate;
     private final ImageButton sort;
@@ -159,9 +162,16 @@ final class LibraryScreen {
             }
             @Override public void afterTextChanged(Editable s) { }
         });
+        searchBar = ui.row();
+        searchBar.addView(search, new LinearLayout.LayoutParams(0, WRAP, 1));
+        review = ui.textButton("AI 锐评", actions::review);
+        review.setPaddingRelative(ui.dp(12), 0, ui.dp(12), 0);
+        LinearLayout.LayoutParams reviewParams = new LinearLayout.LayoutParams(WRAP, WRAP);
+        reviewParams.setMarginStart(ui.dp(8));
+        searchBar.addView(review, reviewParams);
         LinearLayout.LayoutParams searchParams = new LinearLayout.LayoutParams(FILL, WRAP);
         searchParams.setMargins(ui.dp(16), 0, ui.dp(16), ui.dp(6));
-        view.addView(search, searchParams);
+        view.addView(searchBar, searchParams);
 
         filters = new ChipGroup(ui.context);
         filters.setPadding(ui.dp(16), 0, ui.dp(16), 0);
@@ -221,11 +231,11 @@ final class LibraryScreen {
     }
 
     void show(String heading, String query, Group group, boolean showGroups, boolean canGoBack,
-              boolean allowLocate, boolean allowCreate, List<Row> rows, String message, boolean loading,
+              boolean allowLocate, boolean allowCreate, boolean collection, List<Row> rows, String message, boolean loading,
               boolean failed, boolean resetScroll) {
         updatingControls = true;
         header = new Header(heading, !query.trim().isEmpty(), showGroups, canGoBack, allowLocate,
-                allowCreate, rows.size(), !rows.isEmpty() && rows.get(0).song != null);
+                allowCreate, collection, rows);
         updateHeader();
         if (!query.contentEquals(NativeViews.value(search))) search.getEditText().setText(query);
         filters.check(filters.getChildAt(group.ordinal()).getId());
@@ -236,6 +246,10 @@ final class LibraryScreen {
         spinner.setVisibility(showStatus && loading ? View.VISIBLE : View.GONE);
         retry.setVisibility(showStatus && failed ? View.VISIBLE : View.GONE);
         boolean replace = resetScroll || navigationOffset != 0 || adapter.requiresReplacement(rows);
+        if (pendingLocation > 0) {
+            long target = pendingLocation;
+            if (rows.stream().noneMatch(row -> row.song != null && row.song.id() == target)) pendingLocation = 0;
+        }
         if (replace) adapter.submitList(null);
         adapter.submitList(rows, () -> {
             if (!selecting && pendingLocation > 0 && scrollTo(pendingLocation)) pendingLocation = 0;
@@ -263,27 +277,40 @@ final class LibraryScreen {
 
     private void updateHeader() {
         if (header == null) return;
-        int total = header.size;
+        int total = header.rows.size();
+        boolean songs = total > 0 && header.rows.get(0).song != null;
         title.setText(selecting ? ui.context.getString(R.string.selected_song_count, selected.size(), total) : header.heading);
         title.setTextSize(selecting ? 24 : 30);
         back.setContentDescription(selecting ? "退出选择" : "返回上一级");
         back.setVisibility(header.canGoBack || selecting ? View.VISIBLE : View.GONE);
         locate.setVisibility(header.allowLocate && !selecting ? View.VISIBLE : View.GONE);
-        sort.setVisibility(header.songs && !selecting ? View.VISIBLE : View.GONE);
+        sort.setVisibility(songs && !selecting ? View.VISIBLE : View.GONE);
         create.setVisibility(header.allowCreate && !selecting ? View.VISIBLE : View.GONE);
         selectionBar.setVisibility(selecting ? View.VISIBLE : View.GONE);
         selectAll.setText(total > 0 && selected.size() == total ? "取消全选" : header.filtered ? "全选结果" : "全选");
         selectAll.setEnabled(total > 0);
         selectionActions.setText(batchBusy ? "处理中…" : "批量操作");
         selectionActions.setEnabled(!batchBusy && !selected.isEmpty());
-        count.setText(total == 0 || selecting ? "" : ui.context.getString(header.songs
+        count.setText(total == 0 || selecting ? "" : ui.context.getString(songs
                 ? R.string.library_song_count : R.string.library_group_count, total));
-        search.setVisibility(selecting ? View.GONE : View.VISIBLE);
+        searchBar.setVisibility(selecting ? View.GONE : View.VISIBLE);
+        review.setVisibility(header.collection && songs ? View.VISIBLE : View.GONE);
+        search.getEditText().setHint(header.collection && songs ? "搜索歌曲" : ui.context.getString(R.string.search_music));
         filters.setVisibility(header.showGroups && !selecting ? View.VISIBLE : View.GONE);
     }
 
     private record Header(String heading, boolean filtered, boolean showGroups, boolean canGoBack,
-                          boolean allowLocate, boolean allowCreate, int size, boolean songs) { }
+                          boolean allowLocate, boolean allowCreate, boolean collection, List<Row> rows) { }
+
+    void reviewSongs() {
+        if (header == null || !header.collection) return;
+        hideKeyboard();
+        List<MusicCatalog.Song> songs = new ArrayList<>();
+        for (Row row : header.rows) {
+            if (row.song != null && (!selecting || selected.contains(row.song.id()))) songs.add(row.song);
+        }
+        if (!songs.isEmpty()) MusicReview.show(ui, songs);
+    }
 
     void animateNavigation(boolean forward) { navigationOffset = forward ? 12 : -12; }
 

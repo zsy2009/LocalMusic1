@@ -127,7 +127,7 @@ final class PlaybackScreen {
         LinearLayout miniDetails = ui.row();
         miniDetails.addView(miniArtist, new LinearLayout.LayoutParams(0, WRAP, 1));
         miniRhythm = new RhythmBar(ui, 8, 3);
-        LinearLayout.LayoutParams miniRhythmParams = new LinearLayout.LayoutParams(ui.dp(40), ui.dp(15));
+        LinearLayout.LayoutParams miniRhythmParams = new LinearLayout.LayoutParams(ui.dp(30), ui.dp(15));
         miniRhythmParams.setMarginStart(ui.dp(6));
         miniDetails.addView(miniRhythm, miniRhythmParams);
         miniLabels.addView(miniDetails);
@@ -139,6 +139,7 @@ final class PlaybackScreen {
         miniNext = ui.icon(R.drawable.ic_next, ui.context.getString(R.string.next_track), () -> actions.skip(true));
         strip.addView(miniPlay, iconSize(48));
         strip.addView(miniNext, iconSize(48));
+        strip.addView(ui.icon(R.drawable.ic_queue, "播放列表", actions::queue), iconSize(48));
 
         view = ui.column();
         view.setBackgroundColor(ui.color(R.color.music_surface));

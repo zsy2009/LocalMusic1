@@ -26,8 +26,8 @@ final class MusicCatalog {
             artistNames = Collections.unmodifiableList(new ArrayList<>(artistNames));
         }
 
-        MediaItem mediaItem(String quality) {
-            Bundle extras = new Bundle();
+        MediaItem mediaItem(String quality, Bundle source) {
+            Bundle extras = new Bundle(source);
             extras.putString(PlaybackService.QUALITY, quality);
             extras.putStringArrayList(ARTIST_NAMES, new ArrayList<>(artistNames));
             return new MediaItem.Builder().setMediaId(Long.toString(id)).setMediaMetadata(new MediaMetadata.Builder()
