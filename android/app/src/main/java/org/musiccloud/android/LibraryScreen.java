@@ -52,6 +52,7 @@ final class LibraryScreen {
         void more(View anchor, Row row);
         void sort();
         boolean select(Row row);
+        void toggleSongs(List<Long> ids);
         void selectAll();
         void selectionActions(View anchor);
     }
@@ -81,12 +82,13 @@ final class LibraryScreen {
     private final TextView count;
     private final TextView status;
     private final TextInputLayout search;
-    private final LinearLayout searchBar;
+    private final LinearLayout normalHeader;
     private final View review;
     private final ImageButton back;
     private final ImageButton locate;
     private final ImageButton sort;
     private final LinearLayout selectionBar;
+    private final TextView selectionTitle;
     private final TextView selectAll;
     private final TextView selectionActions;
     private final View create;
@@ -97,6 +99,7 @@ final class LibraryScreen {
     private final RecyclerView list;
     private final LinearLayoutManager layout;
     private final SongAdapter adapter;
+    private final SongDragSelection drag;
     private Header header;
     private boolean selecting;
     private Set<Long> selected = Collections.emptySet();
@@ -110,6 +113,11 @@ final class LibraryScreen {
         view = ui.column();
         view.setFocusableInTouchMode(true);
 
+        // Measure the regular header even while selecting, keeping the rows under the finger.
+        FrameLayout controls = new FrameLayout(ui.context);
+        view.addView(controls, new LinearLayout.LayoutParams(FILL, WRAP));
+        normalHeader = ui.column();
+        controls.addView(normalHeader, new FrameLayout.LayoutParams(FILL, WRAP));
         LinearLayout header = ui.row();
         header.setPadding(ui.dp(16), ui.dp(4), ui.dp(8), ui.dp(2));
         back = ui.icon(R.drawable.ic_back, "返回上一级", actions::back);
@@ -124,17 +132,26 @@ final class LibraryScreen {
         header.addView(sort, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
         locate = ui.icon(R.drawable.ic_locate, ui.context.getString(R.string.locate_track), actions::locate);
         header.addView(locate, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
-        view.addView(header);
+        normalHeader.addView(header);
 
-        selectionBar = ui.row();
-        selectionBar.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        selectionBar.setPaddingRelative(ui.dp(8), 0, ui.dp(8), 0);
+        selectionBar = ui.column();
+        selectionBar.setPaddingRelative(ui.dp(16), 0, ui.dp(8), 0);
+        LinearLayout selectedHeader = ui.row();
+        selectedHeader.addView(ui.icon(R.drawable.ic_back, "退出选择", actions::back),
+                new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
+        selectionTitle = ui.title("", 24);
+        NativeViews.truncate(selectionTitle, 1);
+        selectedHeader.addView(selectionTitle, new LinearLayout.LayoutParams(0, WRAP, 1));
+        selectionBar.addView(selectedHeader);
+        LinearLayout buttons = ui.row();
+        buttons.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         selectAll = ui.textButton("全选", actions::selectAll);
-        selectionBar.addView(selectAll);
+        buttons.addView(selectAll);
         selectionActions = ui.textButton("批量操作", () -> { });
         selectionActions.setOnClickListener(anchor -> actions.selectionActions(anchor));
-        selectionBar.addView(selectionActions);
-        view.addView(selectionBar);
+        buttons.addView(selectionActions);
+        selectionBar.addView(buttons);
+        controls.addView(selectionBar, new FrameLayout.LayoutParams(FILL, WRAP, Gravity.CENTER_VERTICAL));
 
         search = ui.field(ui.context.getString(R.string.search_music), InputType.TYPE_CLASS_TEXT, "");
         search.setBoxBackgroundMode(TextInputLayout.BOX_BACKGROUND_FILLED);
@@ -162,7 +179,7 @@ final class LibraryScreen {
             }
             @Override public void afterTextChanged(Editable s) { }
         });
-        searchBar = ui.row();
+        LinearLayout searchBar = ui.row();
         searchBar.addView(search, new LinearLayout.LayoutParams(0, WRAP, 1));
         review = ui.textButton("AI 锐评", actions::review);
         review.setPaddingRelative(ui.dp(12), 0, ui.dp(12), 0);
@@ -171,7 +188,7 @@ final class LibraryScreen {
         searchBar.addView(review, reviewParams);
         LinearLayout.LayoutParams searchParams = new LinearLayout.LayoutParams(FILL, WRAP);
         searchParams.setMargins(ui.dp(16), 0, ui.dp(16), ui.dp(6));
-        view.addView(searchBar, searchParams);
+        normalHeader.addView(searchBar, searchParams);
 
         filters = new ChipGroup(ui.context);
         filters.setPadding(ui.dp(16), 0, ui.dp(16), 0);
@@ -197,11 +214,11 @@ final class LibraryScreen {
                 if (index >= 0) actions.group(Group.values()[index]);
             }
         });
-        view.addView(filters, new LinearLayout.LayoutParams(FILL, WRAP));
+        normalHeader.addView(filters, new LinearLayout.LayoutParams(FILL, WRAP));
         create = ui.textButton("新建歌单", actions::newPlaylist);
         LinearLayout.LayoutParams createParams = new LinearLayout.LayoutParams(WRAP, WRAP);
         createParams.setMarginStart(ui.dp(16));
-        view.addView(create, createParams);
+        normalHeader.addView(create, createParams);
 
         results = new FrameLayout(ui.context);
         list = new RecyclerView(ui.context);
@@ -212,6 +229,10 @@ final class LibraryScreen {
         list.setLayoutManager(layout);
         adapter = new SongAdapter(covers, actions);
         list.setAdapter(adapter);
+        drag = new SongDragSelection(list, (ids, first, count) -> {
+            actions.toggleSongs(ids);
+            adapter.notifyItemRangeChanged(first, count, SongAdapter.SELECTION);
+        });
         results.addView(list, new FrameLayout.LayoutParams(FILL, FILL));
 
         LinearLayout message = ui.column();
@@ -266,7 +287,9 @@ final class LibraryScreen {
         selecting = mode;
         selected = ids;
         batchBusy = busy;
-        updateHeader();
+        if (changedMode && !mode) drag.stop();
+        if (changedMode) updateHeader();
+        else if (mode) updateSelectionBar();
         if (changedMode || (mode && changedId == 0)) {
             adapter.notifyItemRangeChanged(0, adapter.getItemCount(), SongAdapter.SELECTION);
         } else if (mode && changedId > 0) {
@@ -279,24 +302,29 @@ final class LibraryScreen {
         if (header == null) return;
         int total = header.rows.size();
         boolean songs = total > 0 && header.rows.get(0).song != null;
-        title.setText(selecting ? ui.context.getString(R.string.selected_song_count, selected.size(), total) : header.heading);
-        title.setTextSize(selecting ? 24 : 30);
-        back.setContentDescription(selecting ? "退出选择" : "返回上一级");
-        back.setVisibility(header.canGoBack || selecting ? View.VISIBLE : View.GONE);
-        locate.setVisibility(header.allowLocate && !selecting ? View.VISIBLE : View.GONE);
-        sort.setVisibility(songs && !selecting ? View.VISIBLE : View.GONE);
-        create.setVisibility(header.allowCreate && !selecting ? View.VISIBLE : View.GONE);
-        selectionBar.setVisibility(selecting ? View.VISIBLE : View.GONE);
+        title.setText(header.heading);
+        back.setVisibility(header.canGoBack ? View.VISIBLE : View.GONE);
+        locate.setVisibility(header.allowLocate ? View.VISIBLE : View.GONE);
+        sort.setVisibility(songs ? View.VISIBLE : View.GONE);
+        create.setVisibility(header.allowCreate ? View.VISIBLE : View.GONE);
+        normalHeader.setVisibility(selecting ? View.INVISIBLE : View.VISIBLE);
+        selectionBar.setVisibility(selecting ? View.VISIBLE : View.INVISIBLE);
+        if (selecting) updateSelectionBar();
+        count.setText(total == 0 ? "" : ui.context.getString(songs
+                ? R.string.library_song_count : R.string.library_group_count, total));
+        review.setVisibility(header.collection && songs ? View.VISIBLE : View.GONE);
+        search.getEditText().setHint(header.collection && songs ? "搜索歌曲" : ui.context.getString(R.string.search_music));
+        filters.setVisibility(header.showGroups ? View.VISIBLE : View.GONE);
+    }
+
+    private void updateSelectionBar() {
+        if (header == null) return;
+        int total = header.rows.size();
+        selectionTitle.setText(ui.context.getString(R.string.selected_song_count, selected.size(), total));
         selectAll.setText(total > 0 && selected.size() == total ? "取消全选" : header.filtered ? "全选结果" : "全选");
         selectAll.setEnabled(total > 0);
         selectionActions.setText(batchBusy ? "处理中…" : "批量操作");
         selectionActions.setEnabled(!batchBusy && !selected.isEmpty());
-        count.setText(total == 0 || selecting ? "" : ui.context.getString(songs
-                ? R.string.library_song_count : R.string.library_group_count, total));
-        searchBar.setVisibility(selecting ? View.GONE : View.VISIBLE);
-        review.setVisibility(header.collection && songs ? View.VISIBLE : View.GONE);
-        search.getEditText().setHint(header.collection && songs ? "搜索歌曲" : ui.context.getString(R.string.search_music));
-        filters.setVisibility(header.showGroups && !selecting ? View.VISIBLE : View.GONE);
     }
 
     private record Header(String heading, boolean filtered, boolean showGroups, boolean canGoBack,
@@ -361,6 +389,7 @@ final class LibraryScreen {
         }
 
         @Override public void onCurrentListChanged(List<Row> previous, List<Row> current) {
+            drag.onRowsChanged(current);
             songPositions.clear();
             for (int i = 0; i < current.size(); i++) {
                 MusicCatalog.Song song = current.get(i).song;
@@ -426,7 +455,12 @@ final class LibraryScreen {
             });
             row.setOnLongClickListener(view -> {
                 int position = holder.getBindingAdapterPosition();
-                return position != RecyclerView.NO_POSITION && actions.select(getItem(position));
+                if (position == RecyclerView.NO_POSITION) return false;
+                Row item = getItem(position);
+                if (item.song == null || !actions.select(item)) return false;
+                int anchor = songPosition(item.song.id());
+                if (anchor != RecyclerView.NO_POSITION) drag.start(anchor, getCurrentList(), selected);
+                return true;
             });
             return holder;
         }

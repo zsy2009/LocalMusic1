@@ -753,6 +753,15 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         return true;
     }
 
+    @Override public void toggleSongs(List<Long> ids) {
+        if (!selectionMode) return;
+        for (long id : ids) {
+            if (visibleSongIds.contains(id) && !selectedSongs.add(id)) selectedSongs.remove(id);
+        }
+        selectionRevision++;
+        library.selection(true, selectedSongs, batchBusy, -1);
+    }
+
     @Override public void selectAll() {
         if (!selectionMode) return;
         if (selectedSongs.size() == visibleSongIds.size()) selectedSongs.clear();
