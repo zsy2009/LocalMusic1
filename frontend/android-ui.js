@@ -2,6 +2,7 @@
     if (!isAndroidApp) return;
 
     const element = id => document.getElementById(id);
+    const leadingIcon = /^(?:[\u2300-\u23ff\u2600-\u27bf\ufe0f\u200d]|[\ud83c-\ud83e][\udc00-\udfff])+\s*/;
     const copy = {
         library: ['曲库', '曲庫', 'Library', 'ライブラリ', '라이브러리'],
         liked: ['收藏', '收藏', 'Favorites', 'お気に入り', '즐겨찾기'],
@@ -58,7 +59,7 @@
 
     function label(key, params = {}) {
         const localized = copy[key]?.[I18N_LANGS.indexOf(currentLang)] || t(key, params);
-        return localized.replace(/^[\p{Extended_Pictographic}\uFE0F\u200d]+\s*/u, '')
+        return localized.replace(leadingIcon, '')
             .replace(/\{(\w+)\}/g, (match, name) => params[name] ?? match);
     }
 
@@ -127,6 +128,7 @@
     element('mc-language-setting').append(element('lang-select'));
     element('mc-wave').append(visCanvas);
     lyricsSlot.prepend(mobileLyrics);
+    lyricsSlot.prepend(element('mobile-translation-toggle'));
     mobileLyrics.removeAttribute('style');
     element('mobile-lyrics-list').removeAttribute('style');
     audioPlayer.controls = false;
@@ -197,7 +199,12 @@
         const summary = element('mc-motion-summary');
         summary.dataset.text = motionRequested && reduced ? 'motionReduced' : 'motionSummary';
         summary.textContent = label(summary.dataset.text);
-        if (!enabled) activeEffects.forEach(effect => effect.cancel());
+        if (!enabled) {
+            activeEffects.forEach(effect => effect.cancel());
+            lyricEntrance?.cancel();
+            cancelLyricScroll();
+            updateLyricScroll(false);
+        }
         if (notifyNative) native?.postMessage(JSON.stringify({ type: 'ui-effects', enabled: motionRequested }));
     }
 
@@ -297,11 +304,6 @@
         });
     }
 
-    function renderContext(context, focusSongId) {
-        if (context.type === 'playlist') return renderPlaylist(context.value);
-        renderDirectory(context.type === 'folder' ? context.value : 'root', focusSongId);
-    }
-
     function openPage(page, focusSongId) {
         if (page === 'mine') getIpInfo();
         const previous = shell.dataset.page;
@@ -320,7 +322,7 @@
                     currentViewContext = previousLibrary.context;
                     searchInput.value = previousLibrary.filter.type === 'search' ? previousLibrary.filter.input : '';
                     filterAndRenderList(previousLibrary.filter.type, previousLibrary.filter.keyword, focusSongId);
-                } else renderContext(previousLibrary.context, focusSongId);
+                } else renderUnfilteredList(previousLibrary.context, focusSongId);
             } else renderDirectory('root', focusSongId);
         }
         const pages = ['library', 'favorites', 'mine'];
@@ -381,14 +383,14 @@
 
     function handleSearch(keyword) {
         if (keyword) filterAndRenderList('search', keyword);
-        else if (filter) renderContext(currentViewContext);
+        else if (filter) renderUnfilteredList(currentViewContext);
         else syncLibraryHeader();
         return true;
     }
 
     function libraryBack() {
         searchInput.blur();
-        if (filter) renderContext(currentViewContext);
+        if (filter) renderUnfilteredList(currentViewContext);
         else renderDirectory('root');
         slideIn(library, -18);
     }
@@ -481,6 +483,7 @@
 
     function showLyrics(show) {
         if (lyricsSlot.hidden === !show) return;
+        if (!show) cancelLyricScroll();
         lyricsSlot.hidden = !show;
         lyricsTrack.hidden = !show;
         (show ? lyricsTrack : playerContent).append(songDetails);
@@ -500,24 +503,24 @@
     }
 
     function pauseLyricFollow() {
+        cancelLyricScroll();
         followingLyrics = false;
         followLyrics.hidden = !activeMobileLyricEl;
     }
 
     function resetLyricScroll() {
         resumeLyricFollow();
-        mobileLyrics.scrollTop = 0;
     }
 
     function updateLyricScroll(animate = true) {
         if (player.hidden || lyricsSlot.hidden) return;
         followLyrics.hidden = followingLyrics || !activeMobileLyricEl;
-        if (!followingLyrics || !activeMobileLyricEl) return;
+        if (!followingLyrics) return;
+        if (!activeMobileLyricEl) return scrollLyricsTo(mobileLyrics, 0, animate);
         const height = mobileLyrics.clientHeight;
         const lineAnchor = Math.min(activeMobileLyricEl.offsetHeight / 2, height * .18);
         const top = Math.max(0, activeMobileLyricEl.offsetTop + lineAnchor - height * .35);
-        const smooth = animate && document.documentElement.classList.contains('mc-motion-enabled');
-        mobileLyrics.scrollTo({ top, behavior: smooth ? 'smooth' : 'instant' });
+        scrollLyricsTo(mobileLyrics, top, animate);
     }
 
     function showSongFilter(type, keyword) {
@@ -727,7 +730,7 @@
         resumeLyricFollow();
         audioPlayer.currentTime = Number(seek.value) / 1000 * audioPlayer.duration;
     });
-    audioPlayer.addEventListener('seeked', () => updateLyricScroll(false));
+    audioPlayer.addEventListener('seeked', syncLyricsToTime);
     for (const type of ['timeupdate', 'loadedmetadata', 'durationchange', 'emptied', 'seeking']) audioPlayer.addEventListener(type, syncTime);
     for (const type of ['play', 'pause', 'ended']) audioPlayer.addEventListener(type, syncPlayback);
     playerPanel.addEventListener('click', event => {
@@ -762,7 +765,7 @@
     watchText(element('ip-info-box'), () => { element('mc-ip-info').textContent = element('ip-info-box').textContent.trim().replace(/\s+/g, ' '); });
     watchText(element('nav-sync-library'), () => {
         settings.querySelector('[data-action="nav-sync-library"] [data-text]').textContent =
-            element('nav-sync-library').textContent.replace(/^[\p{Extended_Pictographic}\uFE0F]+\s*/u, '');
+            element('nav-sync-library').textContent.replace(leadingIcon, '');
     });
 
     document.querySelectorAll('[data-native-settings]').forEach(button => {
@@ -898,7 +901,7 @@
         else if (!player.hidden) {
             if (!lyricsSlot.hidden) showLyrics(false);
             else showPlayer(false);
-        } else if (playerPanel.style.display === 'none') return false;
+        } else if (playerPanel.hidden) return false;
         else if (shell.dataset.page !== 'library') openPage('library');
         else if (filter || currentViewContext.type !== 'folder' || currentViewContext.value !== 'root') libraryBack();
         else return false;
@@ -1001,11 +1004,18 @@
         translate, libraryRendered, libraryFailed, handleSearch, favoriteChanged, decorateSong, updateCover, refreshCoverRows,
         songChanged, syncPlayback, syncAudioQuality, resetLyricScroll, updateLyricScroll, setModalPane, saveFile,
         libraryGroup: () => group,
-        prepareSongHome(song) { group = song.Folder ? 'folders' : 'songs'; },
+        prepareSongHome(song) {
+            moveToPage('library');
+            group = song.Folder ? 'folders' : 'songs';
+        },
+        prepareCollection(source) {
+            if (source.type === 'playlist') group = 'playlists';
+            moveToPage(source.type === 'favorites' ? 'favorites' : 'library');
+        },
         restoreLibraryAfterRefresh() {
             if (currentViewContext.type === 'favorites') navFavorites.click();
             else if (filter) filterAndRenderList(filter.type, filter.keyword);
-            else renderContext(currentViewContext);
+            else renderUnfilteredList(currentViewContext);
             return true;
         },
         rerenderFilter() {

@@ -137,7 +137,7 @@ final class NativeFiles {
         }
     }
 
-    static Download stage(Response response, File cache, String name, boolean audio, long maximum) throws IOException {
+    static Download stageAttachment(Response response, File cache, String name, long maximum) throws IOException {
         try (response) {
             var body = response.body();
             if (body == null || body.contentLength() > maximum) throw new IOException("文件大小超出限制。");
@@ -156,8 +156,7 @@ final class NativeFiles {
                 }
                 if (total == 0 || (body.contentLength() >= 0 && body.contentLength() != total)) throw new IOException("下载的文件不完整。");
                 String filename = name.replaceAll("[\\p{Cntrl}\\\\/:*?\"<>|]", "_").trim();
-                if (filename.isEmpty()) filename = audio ? "MusicCloud" : "attachment";
-                return new Download(file, audio ? filename + "." + audioExtension(type) : filename, type);
+                return new Download(file, filename.isEmpty() ? "attachment" : filename, type);
             } catch (IOException | RuntimeException error) {
                 Files.deleteIfExists(file.toPath());
                 throw error;
@@ -165,9 +164,9 @@ final class NativeFiles {
         }
     }
 
-    private static String audioExtension(String mime) {
+    static String audioExtension(String mime) {
         return switch (mime) {
-            case "audio/mpeg" -> "mp3";
+            case "audio/mpeg", "audio/mp3" -> "mp3";
             case "audio/mp4", "audio/x-m4a" -> "m4a";
             case "audio/wav", "audio/x-wav", "audio/vnd.wave" -> "wav";
             case "audio/flac", "audio/x-flac" -> "flac";

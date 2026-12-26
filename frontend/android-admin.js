@@ -127,7 +127,7 @@
         closeModal(adminModal);
         closeModal(profileModal);
         closeModal(announcementModal);
-        openModal(modal);
+        if (!openModal(modal)) return;
         close.focus();
         load();
     }

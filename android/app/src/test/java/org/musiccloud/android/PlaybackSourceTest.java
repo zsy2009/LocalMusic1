@@ -116,7 +116,7 @@ public class PlaybackSourceTest {
             }
             set(main, "songs", songs);
             set(main, "current", song(99));
-            var favorite = new PlaybackSource(Kind.FAVORITES, 0, "", "");
+            var favorite = new PlaybackSource(Kind.FAVORITES, 0, "", "99");
             PlaybackSource.remember(main.prefs, song(99).mediaItem("original", favorite.metadata(5)));
             main.locate();
             assertEquals(R.id.nav_favorites, navigation.getSelectedItemId());
@@ -125,7 +125,7 @@ public class PlaybackSourceTest {
             assertNotNull(recycler.findViewHolderForAdapterPosition(98));
             assertTrue(recycler.findViewHolderForAdapterPosition(98).itemView.isSelected());
 
-            var list = new PlaybackSource(Kind.PLAYLIST, 17, "歌单 A", "");
+            var list = new PlaybackSource(Kind.PLAYLIST, 17, "歌单 A", "99");
             PlaybackSource.remember(main.prefs, song(99).mediaItem("original", list.metadata(5)));
             set(main, "playlist", new MusicCatalog.Playlist(18, "歌单 B"));
             set(main, "playlistSongs", songs);
@@ -139,6 +139,18 @@ public class PlaybackSourceTest {
             render(main);
             assertNull(get(main, "location"));
             assertEquals(List.of(song(3), song(99), song(2)), screen.visibleSongs());
+            // A second locate starts on the matching search row in the same playlist.
+            set(main, "playlistSongs", songs);
+            set(main, "query", "99");
+            render(main);
+            assertEquals(List.of(song(99)), screen.visibleSongs());
+            main.locate();
+            layout(screen.view, ui.dp(320), ui.dp(480));
+            assertEquals("", get(main, "query"));
+            assertEquals(songs, screen.visibleSongs());
+            assertTrue(recycler.findViewHolderForAdapterPosition(98).itemView.isSelected());
+            assertEquals(list, PlaybackSource.read(main.prefs, 5, song(99), null));
+            assertNull(get(main, "pending"));
             set(main, "playlistSongs", List.of(song(3)));
             main.locate();
             assertEquals("Folder", get(main, "folder"));

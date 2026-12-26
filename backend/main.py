@@ -57,6 +57,7 @@ from database import get_db_connection
 from android_activation import android_router
 from audio_quality import audio_info, available_qualities, media_tool, playback_file
 from lyrics import get_or_fetch_lyrics
+from lyric_translation import LyricsChanged, translation_info
 from public_proxy import PublicProxyHeaders
 from scanner import scan_and_sync
 from song_collections import MEMBERSHIP_ORDER, add_collection_columns, lock_collection, mutate_collection
@@ -3828,12 +3829,21 @@ def delete_custom_lyrics(song_id: int, user: dict = Depends(get_current_user)):
 def lyrics(song_id: int, user: dict = Depends(get_current_user)):
     """Return global custom lyrics first; otherwise return normal cached/fetched lyrics."""
     custom_lyrics = get_custom_lyrics_text(song_id)
-    if custom_lyrics is not None:
-        return {"song_id": song_id, "lyrics": custom_lyrics, "source": "custom"}
-    lyrics_text = get_or_fetch_lyrics(song_id)
-    if lyrics_text is None:
-        return {"song_id": song_id, "lyrics": None, "source": "default"}
-    return {"song_id": song_id, "lyrics": lyrics_text, "source": "default"}
+    lyrics_text = custom_lyrics or get_or_fetch_lyrics(song_id)
+    return {"song_id": song_id, "lyrics": lyrics_text, "source": "custom" if custom_lyrics else "default",
+            **translation_info(lyrics_text)}
+
+
+@app.post("/api/lyrics/{song_id}/translation")
+def translate_lyrics(song_id: int, revision: str, user: dict = Depends(get_current_user)):
+    text = get_custom_lyrics_text(song_id) or get_or_fetch_lyrics(song_id, cached_only=True)
+    try:
+        result = translation_info(text, revision)
+    except LyricsChanged:
+        raise HTTPException(status_code=409, detail="歌词已更新，请重新加载") from None
+    if not result.get("translations"):
+        raise HTTPException(status_code=502, detail="歌词翻译失败")
+    return result
 
 
 # ────────────────────────────────────────────────────────────────────

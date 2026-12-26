@@ -86,6 +86,7 @@ final class AccountScreen {
         });
         refreshMotionSummary();
         coverLocation = row(preferences, "封面缓存", activity.coverSettings.location(), activity.coverSettings::open);
+        row(preferences, "下载管理", "歌曲下载进度、记录与保存目录", activity.downloads::open);
         row(preferences, activity.getString(R.string.update_channel), BuildConfig.VERSION_NAME, activity::openAppUpdates);
         weather = row(preferences, "天气地区", "", () -> new RegionPicker(activity).show());
         ip = row(preferences, "公网 IP", "", this::refreshNetworkInfo);

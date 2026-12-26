@@ -3,9 +3,13 @@ package org.musiccloud.android;
 import android.content.res.ColorStateList;
 import android.graphics.Paint;
 import android.graphics.Typeface;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.RelativeSizeSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.ImageView;
@@ -14,11 +18,14 @@ import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
 
+import androidx.core.view.OneShotPreDrawListener;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.progressindicator.LinearProgressIndicator;
+
+import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -44,6 +51,7 @@ final class PlaybackScreen {
         void menu(View anchor);
         void queue();
         void retryLyrics();
+        void toggleTranslation();
         void toggleVisualizer();
         void openArtists();
         void openAlbum();
@@ -83,6 +91,7 @@ final class PlaybackScreen {
     private final LinearLayoutManager lyricLayout;
     private final TextView lyricStatus;
     private final View lyricRetry;
+    private final MaterialButton translationToggle;
     private final View follow;
     private final LyricAdapter lyrics;
     private final RhythmBar fullRhythm;
@@ -94,6 +103,8 @@ final class PlaybackScreen {
     private long duration;
     private boolean dragging;
     private boolean following = true;
+    private final PathInterpolator lyricEasing = new PathInterpolator(.22f, .05f, .22f, 1f);
+    private OneShotPreDrawListener pendingLyricScroll;
 
     PlaybackScreen(NativeViews ui, CoverImages covers, Actions actions) {
         this.ui = ui;
@@ -219,6 +230,11 @@ final class PlaybackScreen {
         lyricRetry = ui.textButton("重试歌词", actions::retryLyrics);
         lyricRetry.setVisibility(View.GONE);
         lyricPage.addView(lyricRetry);
+        translationToggle = ui.toggleButton("中文翻译", actions::toggleTranslation);
+        translationToggle.setVisibility(View.GONE);
+        var translationParams = new LinearLayout.LayoutParams(WRAP, WRAP);
+        translationParams.gravity = Gravity.CENTER_HORIZONTAL;
+        lyricPage.addView(translationToggle, translationParams);
         lyricList = new RecyclerView(ui.context);
         lyricLayout = new LinearLayoutManager(ui.context);
         lyricList.setLayoutManager(lyricLayout);
@@ -235,6 +251,7 @@ final class PlaybackScreen {
         lyricList.addOnScrollListener(new RecyclerView.OnScrollListener() {
             @Override public void onScrollStateChanged(RecyclerView list, int state) {
                 if (state == RecyclerView.SCROLL_STATE_DRAGGING && lyrics.active >= 0) {
+                    cancelPendingLyricScroll();
                     following = false;
                     updateFollow();
                 }
@@ -484,7 +501,7 @@ final class PlaybackScreen {
         }
         updateTime(total, duration);
         miniProgress.setProgress(progress);
-        if (lyricPage.getVisibility() == View.VISIBLE && lyrics.select(position) && following) centerLyric();
+        if (lyricsVisible() && lyrics.select(position) && following) centerLyric();
     }
 
     private long position(int progress) { return Math.round(duration * (progress / 1000d)); }
@@ -506,22 +523,80 @@ final class PlaybackScreen {
         lyricPage.setVisibility(show ? View.VISIBLE : View.GONE);
         lyricToggle.setChecked(show);
         if (view.isShown()) ui.enter(show ? lyricPage : artPage, show ? 12 : -12, 0);
-        if (show && following) lyricList.post(this::centerLyric);
+        if (show && following) centerLyric();
+        if (!show) stopLyricMotion();
     }
 
     void lyrics(Lyrics content, String status, boolean failed) {
+        stopLyricMotion();
         following = true;
+        translationToggle.setVisibility(View.GONE);
+        lyrics.translations = null;
         lyricsText = content.text();
         lyrics.setLines(content.lines());
-        lyricLayout.scrollToPosition(0);
+        lyricLayout.scrollToPositionWithOffset(0, 0);
         lyricStatus.setText(status);
         lyricStatus.setVisibility(content.lines().isEmpty() ? View.VISIBLE : View.GONE);
         lyricRetry.setVisibility(failed ? View.VISIBLE : View.GONE);
         updateFollow();
+        if (!content.lines().isEmpty() && lyricList.isShown()) ui.enter(lyricList, 0, 8);
     }
 
-    private void centerLyric() {
-        if (lyrics.active >= 0) ui.scrollTo(lyricList, lyricLayout, lyrics.active, lyricList.getHeight() / 3);
+    void translation(boolean enabled, boolean loading, boolean failed, JSONObject lines) {
+        translationToggle.setVisibility(View.VISIBLE);
+        translationToggle.setChecked(enabled);
+        translationToggle.setText(!enabled ? "中文翻译 · 关" : loading ? "翻译中…"
+                : failed ? "翻译失败 · 关闭" : "中文翻译 · 开");
+        JSONObject visible = enabled ? lines : null;
+        if (lyrics.translations == visible) return;
+        lyrics.translations = visible;
+        lyrics.notifyItemRangeChanged(0, lyrics.getItemCount());
+        if (following && lyricsVisible()) centerLyric();
+    }
+
+    private void cancelPendingLyricScroll() {
+        if (pendingLyricScroll != null) pendingLyricScroll.removeListener();
+        pendingLyricScroll = null;
+    }
+
+    void stopLyricMotion() {
+        cancelPendingLyricScroll();
+        lyricList.stopScroll();
+        NativeViews.resetMotion(lyricList);
+    }
+
+    void centerLyric() {
+        if (!following || !lyricsVisible() || lyrics.lines.isEmpty()) return;
+        cancelPendingLyricScroll();
+        lyricList.stopScroll();
+        int index = lyrics.active;
+        int offset = lyricList.getHeight() / 3;
+        if (index < 0) {
+            lyricLayout.scrollToPositionWithOffset(0, 0);
+        } else if (!lyricList.isShown() || !ui.motionEnabled() || lyricLayout.findViewByPosition(index) == null) {
+            // Don't animate through a whole song on a seek or when restoring playback.
+            lyricLayout.scrollToPositionWithOffset(index, offset);
+        } else {
+            // The active typeface and translated lines can both change row heights.
+            // Measure after RecyclerView has applied the pending adapter updates.
+            pendingLyricScroll = OneShotPreDrawListener.add(lyricList, () -> {
+                pendingLyricScroll = null;
+                if (!following || index != lyrics.active || !lyricList.isShown()) return;
+                View line = lyricLayout.findViewByPosition(index);
+                int anchor = lyricList.getHeight() / 3;
+                if (line == null || !ui.motionEnabled()) {
+                    lyricLayout.scrollToPositionWithOffset(index, anchor);
+                    return;
+                }
+                int distance = lyricLayout.getDecoratedTop(line) - lyricList.getPaddingTop() - anchor;
+                if (Math.abs(distance) < 2 || !lyricList.canScrollVertically(Integer.signum(distance))) return;
+                long gap = index + 1 < lyrics.lines.size()
+                        ? lyrics.lines.get(index + 1).time - lyrics.lines.get(index).time : 1000;
+                int millis = (int) Math.max(120, Math.min(320, gap * .65));
+                lyricList.smoothScrollBy(0, distance, lyricEasing, millis);
+            });
+            lyricList.invalidate();
+        }
     }
 
     private void updateFollow() { follow.setVisibility(following ? View.GONE : View.VISIBLE); }
@@ -544,7 +619,7 @@ final class PlaybackScreen {
         miniRhythm.clear();
     }
 
-    record Lyric(long time, String text) { }
+    record Lyric(long time, String text, String row) { }
 
     record Lyrics(List<Lyric> lines, String text) {
         static final Lyrics EMPTY = new Lyrics(Collections.emptyList(), "");
@@ -559,7 +634,9 @@ final class PlaybackScreen {
             List<Lyric> timed = new ArrayList<>();
             List<Lyric> untimed = new ArrayList<>();
             List<String> plain = new ArrayList<>();
+            int index = 0;
             for (String line : lrc.split("\\r\\n|\\n|\\r", -1)) {
+                String row = Integer.toString(index++);
                 List<Long> times = new ArrayList<>();
                 Matcher tags = TIME.matcher(line);
                 int end = 0;
@@ -575,8 +652,8 @@ final class PlaybackScreen {
                 if (times.isEmpty() && METADATA.matcher(words).matches()) continue;
                 plain.add(text);
                 if (words.isEmpty()) continue;
-                if (times.isEmpty()) untimed.add(new Lyric(-1, words));
-                for (long time : times) timed.add(new Lyric(time, words));
+                if (times.isEmpty()) untimed.add(new Lyric(-1, words, row));
+                for (long time : times) timed.add(new Lyric(time, words, row));
             }
             if (timed.isEmpty() && untimed.isEmpty()) return EMPTY;
             timed.sort(Comparator.comparingLong(Lyric::time));
@@ -587,6 +664,7 @@ final class PlaybackScreen {
     private final class LyricAdapter extends RecyclerView.Adapter<LyricHolder> {
         private final Actions actions;
         private List<Lyric> lines = Collections.emptyList();
+        private JSONObject translations;
         int active = -1;
 
         LyricAdapter(Actions actions) { this.actions = actions; }
@@ -635,7 +713,15 @@ final class PlaybackScreen {
 
         @Override public void onBindViewHolder(LyricHolder holder, int position) {
             Lyric line = lines.get(position);
-            holder.line.setText(line.text);
+            String translation = translations == null ? "" : translations.optString(line.row, "");
+            if (translation.isEmpty()) {
+                holder.line.setText(line.text);
+            } else {
+                SpannableString pair = new SpannableString(line.text + "\n" + translation);
+                pair.setSpan(new RelativeSizeSpan(.82f), line.text.length() + 1, pair.length(),
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                holder.line.setText(pair);
+            }
             holder.line.setClickable(line.time >= 0);
             holder.line.setTypeface(null, position == active ? Typeface.BOLD : Typeface.NORMAL);
             holder.line.setTextColor(ui.color(position == active ? R.color.music_primary : R.color.music_on_variant));

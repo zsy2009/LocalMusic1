@@ -7,84 +7,241 @@
     <link rel="manifest" href="manifest.json">
     <meta name="theme-color" content="#1ed760">
     <style>
-        .android-login .browser-login-only,
-        :root:not(.android-login) .android-login-only,
-        :root:not(.android-app) #login-connection-settings,
-        .android-direct :is(#login-connection-settings, [data-native-settings], #android-panel-btn, #admin-android-btn, [data-action="android-panel-btn"]),
-        :root:not(.yuzusoft-domain) .site-filing { display: none !important; }
-        .site-filing { display: block; text-align: center; font-size: .75rem; color: inherit; text-underline-offset: .15em; }
+        body { margin: 0; }
+        #login-panel[hidden], #player-panel[hidden], #login-retry[hidden], .modal[hidden] { display: none !important; }
+        #login-connection-settings, .site-filing { display: none; }
+        .android-app #login-connection-settings, .yuzusoft-domain .site-filing { display: block; }
+        .android-direct #login-connection-settings,
+        .android-direct [data-native-settings],
+        .android-direct #android-panel-btn,
+        .android-direct #admin-android-btn,
+        .android-direct [data-action="android-panel-btn"] { display: none !important; }
+
+        /* The login screen must be usable before the main stylesheets load. */
+        #login-panel {
+            --login-surface: var(--surface, #111813);
+            --login-card: var(--container-low, #19221b);
+            --login-text: var(--on-surface, #e1ebe1);
+            --login-muted: var(--on-variant, #bfccbf);
+            --login-outline: var(--outline, #8b9b8d);
+            --login-accent: var(--primary, #a5d7b6);
+            --login-on-accent: var(--on-primary, #093822);
+            --login-error: var(--error, #ffb4aa);
+            color-scheme: dark;
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+            height: 100dvh;
+            overflow: auto;
+            padding: 18px;
+            background: var(--login-surface);
+            color: var(--login-text);
+            font: 16px/1.5 Roboto, "Noto Sans CJK SC", system-ui, sans-serif;
+        }
+        @media (prefers-color-scheme: light) {
+            .android-login #login-panel {
+                --login-surface: var(--surface, #f7faf5);
+                --login-card: var(--container-low, #f0f5ef);
+                --login-text: var(--on-surface, #191f1a);
+                --login-muted: var(--on-variant, #48544c);
+                --login-outline: var(--outline, #77857a);
+                --login-accent: var(--primary, #2b6547);
+                --login-on-accent: var(--on-primary, #fff);
+                --login-error: var(--error, #a8322b);
+                color-scheme: light;
+            }
+        }
+        #login-panel, #login-panel * { box-sizing: border-box; }
+        .login-content { width: 100%; max-width: 424px; margin: auto; flex: none; }
+        #login-form {
+            padding: 24px;
+            border: 1px solid rgba(125, 153, 132, .24);
+            border-radius: 26px;
+            background: var(--login-card);
+            box-shadow: 0 12px 32px rgba(0, 0, 0, .11);
+        }
+        .login-header { display: flex; align-items: center; justify-content: space-between; }
+        .login-brand, .login-language, .login-brand-icon { display: flex; align-items: center; }
+        .login-brand { font-size: 17px; font-weight: 600; }
+        .login-brand-icon {
+            width: 36px;
+            height: 36px;
+            margin-right: 9px;
+            justify-content: center;
+            flex: none;
+            border-radius: 12px;
+            background: var(--login-accent);
+            color: var(--login-on-accent);
+        }
+        .login-language { margin-left: 8px; color: var(--login-muted); }
+        .login-language svg { flex: none; }
+        #login-lang-select {
+            width: auto;
+            min-height: 44px;
+            padding: 0 2px;
+            border: 0;
+            border-radius: 8px;
+            background: transparent;
+            color: inherit;
+            font: inherit;
+            font-size: .8125rem;
+        }
+        #login-lang-select option { background: var(--login-surface); color: var(--login-text); }
+        #login-title { margin: 16px 0; font-size: 28px; line-height: 1.25; font-weight: 600; }
+        .login-field-label { display: block; margin: 13px 0 5px; font-size: .875rem; color: var(--login-muted); }
+        #login-form input {
+            width: 100%;
+            min-height: 49px;
+            padding: 10px 13px;
+            border: 1px solid var(--login-outline);
+            border-radius: 12px;
+            background: var(--login-surface);
+            color: var(--login-text);
+            font: inherit;
+        }
+        .login-password { position: relative; }
+        #login-form #password { padding-right: 48px; }
+        #login-password-toggle {
+            position: absolute;
+            top: 3px;
+            right: 3px;
+            bottom: 3px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            width: 42px;
+            padding: 0;
+            border: 0;
+            border-radius: 9px;
+            background: transparent;
+            color: var(--login-muted);
+            cursor: pointer;
+        }
+        #login-password-toggle:not([data-password-visible]) .login-password-slash { display: none; }
+        #login-btn {
+            display: block;
+            width: 100%;
+            min-height: 50px;
+            margin-top: 19px;
+            padding: 10px 16px;
+            border: 0;
+            border-radius: 25px;
+            background: var(--login-accent);
+            color: var(--login-on-accent);
+            font: inherit;
+            font-weight: 700;
+            cursor: pointer;
+        }
+        #login-btn:disabled { opacity: .55; cursor: default; }
+        #login-form :focus { outline: 2px solid var(--login-accent); outline-offset: 2px; }
+        #login-password-toggle:focus, #login-lang-select:focus { outline-offset: -2px; }
+        #login-status, #login-error { margin: 10px 0 0; font-size: .875rem; white-space: pre-line; overflow-wrap: break-word; }
+        #login-status { color: var(--login-muted); }
+        #login-error { color: var(--login-error); }
+        #login-status:empty, #login-error:empty { margin: 0; }
+        #login-retry {
+            min-height: 44px;
+            margin-top: 6px;
+            padding: 6px 12px;
+            border: 1px solid var(--login-outline);
+            border-radius: 12px;
+            background: transparent;
+            color: var(--login-text);
+            font: inherit;
+            cursor: pointer;
+        }
+        #login-connection-settings {
+            min-height: 44px;
+            margin-top: 6px;
+            padding: 10px 6px;
+            border-radius: 12px;
+            color: var(--login-accent);
+            text-align: center;
+            text-decoration: none;
+        }
+        .site-filing { margin-top: 14px; text-align: center; font-size: .75rem; color: var(--login-muted); text-underline-offset: .15em; }
+        @media (max-width: 360px) {
+            #login-panel { padding: 14px; }
+            #login-form { padding: 20px; }
+        }
     </style>
     <script>
-        (() => {
-            const version = Number(navigator.userAgent.match(/\bMusicCloudAndroid\/([1-9]\d*)\b/)?.[1] || 0);
-            if (version) document.documentElement.classList.add('android-login');
-            if (version >= 2) document.documentElement.classList.add('android-app');
-            if (version >= 3) document.documentElement.classList.add('android-direct');
-            if (location.hostname === 'music.yuzusoft.cn') document.documentElement.classList.add('yuzusoft-domain');
+        (function () {
+            var match = /\bMusicCloudAndroid\/([1-9]\d*)\b/.exec(navigator.userAgent);
+            var version = match ? Number(match[1]) : 0;
+            var root = document.documentElement;
+            if (version) root.classList.add('android-login');
+            if (version >= 2) root.classList.add('android-app');
+            if (version >= 3) root.classList.add('android-direct');
+            if (location.hostname === 'music.yuzusoft.cn') root.classList.add('yuzusoft-domain');
 
             function loadStylesheet(href) {
-                const stylesheet = document.createElement('link');
+                var stylesheet = document.createElement('link');
                 stylesheet.rel = 'stylesheet';
                 stylesheet.href = href;
                 stylesheet.setAttribute('blocking', 'render');
-                document.head.append(stylesheet);
+                document.head.appendChild(stylesheet);
             }
 
-            if (version < 2) loadStylesheet('style.css?v=android-login-1');
-            if (version) loadStylesheet('/android-ui.css?v=song-locate-1');
+            if (version < 2) loadStylesheet('style.css?v=lyric-motion-1');
+            if (version) loadStylesheet('/android-ui.css?v=lyric-translation-1');
         })();
     </script>
-    <noscript><link rel="stylesheet" href="style.css?v=android-login-1"></noscript>
-    <script src="android-theme.js?v=1" defer></script>
 </head>
 <body>
 
     <div id="login-panel">
-        <form id="login-form" class="login-card">
-            <div class="mc-wordmark android-login-only">
-                <span class="mc-brand mc-icon" aria-hidden="true">
-                    <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" focusable="false">
-                        <path d="M12,3v10.55A4,4 0,1 0,14 17V7h4V3z"/>
-                    </svg>
-                </span>MusicCloud
-            </div>
-            <h1><span class="browser-login-only">🎵 MusicCloud</span><span id="android-login-title" class="android-login-only">登录账号</span></h1>
-            <label class="lang-select-wrap login-lang-select-wrap" title="Language">
-                <span class="browser-login-only" aria-hidden="true">&#127760;</span>
-                <span class="mc-icon android-login-only" aria-hidden="true">
-                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" focusable="false">
-                        <circle cx="12" cy="12" r="8.5"/>
-                        <ellipse cx="12" cy="12" rx="3.7" ry="8.5"/>
-                        <path d="M4 9h16M4 15h16"/>
-                    </svg>
-                </span>
-                <select id="login-lang-select" aria-label="Language">
-                    <option value="zh-CN">&#31616;&#20307;&#20013;&#25991;</option>
-                    <option value="zh-TW">&#32321;&#39636;&#20013;&#25991;</option>
-                    <option value="en">English</option>
-                    <option value="ja">&#26085;&#26412;&#35486;</option>
-                    <option value="ko">&#54620;&#44397;&#50612;</option>
-                </select>
-            </label>
-            <input type="text" id="username" placeholder="用户名" autocomplete="username">
-            <div class="mc-password">
-                <input type="password" id="password" placeholder="密码" autocomplete="current-password">
-                <button id="login-password-toggle" class="mc-icon-button android-login-only" type="button" aria-label="显示密码">
-                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
-                        <path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"/>
-                        <circle cx="12" cy="12" r="2.6"/>
-                        <path class="login-password-slash" d="m4 4 16 16"/>
-                    </svg>
-                </button>
-            </div>
-            <button id="login-btn" class="btn-primary" type="submit">登 录</button>
-            <p id="login-error" class="error-msg"></p>
-            <a id="login-connection-settings" class="mc-text-button" href="/.musiccloud/settings" data-text="connectionSettings">服务器连接</a>
+        <div class="login-content">
+            <form id="login-form" aria-labelledby="login-title">
+                <div class="login-header">
+                    <div class="login-brand">
+                        <span class="login-brand-icon" aria-hidden="true">
+                            <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" focusable="false">
+                                <path d="M12,3v10.55A4,4 0,1 0,14 17V7h4V3z"/>
+                            </svg>
+                        </span>MusicCloud
+                    </div>
+                    <label class="login-language">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true" focusable="false">
+                            <circle cx="12" cy="12" r="8.5"/>
+                            <ellipse cx="12" cy="12" rx="3.7" ry="8.5"/>
+                            <path d="M4 9h16M4 15h16"/>
+                        </svg>
+                        <select id="login-lang-select" aria-label="语言">
+                            <option value="zh-CN">&#31616;&#20307;&#20013;&#25991;</option>
+                            <option value="zh-TW">&#32321;&#39636;&#20013;&#25991;</option>
+                            <option value="en">English</option>
+                            <option value="ja">&#26085;&#26412;&#35486;</option>
+                            <option value="ko">&#54620;&#44397;&#50612;</option>
+                        </select>
+                    </label>
+                </div>
+                <h1 id="login-title">登录账号</h1>
+                <label id="login-username-label" class="login-field-label" for="username">用户名</label>
+                <input type="text" id="username" autocomplete="username" autocapitalize="none" spellcheck="false">
+                <label id="login-password-label" class="login-field-label" for="password">密码</label>
+                <div class="login-password">
+                    <input type="password" id="password" autocomplete="current-password">
+                    <button id="login-password-toggle" type="button" aria-label="显示密码">
+                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                            <path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"/>
+                            <circle cx="12" cy="12" r="2.6"/>
+                            <path class="login-password-slash" d="m4 4 16 16"/>
+                        </svg>
+                    </button>
+                </div>
+                <button id="login-btn" type="submit" disabled>登 录</button>
+                <p id="login-status" role="status"></p>
+                <p id="login-error" role="status"></p>
+                <button id="login-retry" type="button" hidden>重试加载</button>
+                <noscript><p>请启用 JavaScript 后登录。</p></noscript>
+                <a id="login-connection-settings" href="/.musiccloud/settings" data-text="connectionSettings">服务器连接</a>
+            </form>
             <a class="site-filing" href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">苏ICP备2026098299号-1</a>
-        </form>
+        </div>
     </div>
 
-    <div id="player-panel" style="display: none;">
+    <div id="player-panel" hidden>
 
         <!-- ── User profile bar ──────────────────────────────── -->
         <div id="user-profile-bar">
@@ -162,6 +319,7 @@
             <div id="panel-resizer" class="resizer" title="拖拽调整宽度"></div>
 
             <div id="right-panel" class="glass-panel">
+                <button class="lyric-translation-toggle" type="button" aria-pressed="false" hidden></button>
                 <div id="lyrics-container">
                     <ul id="lyrics-list"></ul>
                 </div>
@@ -175,6 +333,7 @@
                     </div>
                     <h2 id="mobile-song-title" style="margin-top:20px;color:#fff;text-align:center;">未播放任何内容</h2>
                     <div id="mobile-artist-list" style="display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:8px;"></div>
+                    <button id="mobile-translation-toggle" class="lyric-translation-toggle" type="button" aria-pressed="false" hidden></button>
                     <div id="mobile-lyrics-container" style="width:100%;margin-top:20px;flex:1;overflow-y:auto;">
                         <ul id="mobile-lyrics-list" style="list-style:none;display:flex;flex-direction:column;gap:8px;"></ul>
                     </div>
@@ -220,7 +379,7 @@
     </div>
 
     <!-- ── Profile Modal ────────────────────────────────────── -->
-    <div id="profile-modal" class="modal">
+    <div id="profile-modal" class="modal" hidden>
         <div class="modal-card">
             <h2>👤 个人中心</h2>
 
@@ -266,7 +425,7 @@
     </div>
 
     <!-- ── Admin Modal ──────────────────────────────────────── -->
-    <div id="admin-modal" class="modal">
+    <div id="admin-modal" class="modal" hidden data-admin-only>
         <div class="modal-card admin-card">
             <h2>&#128737;&#65039; 锦衣卫管理</h2>
             <button id="admin-android-btn" class="btn-primary" type="button">安卓开通</button>
@@ -309,7 +468,7 @@
         </div>
     </div>
 
-    <div id="android-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="android-title">
+    <div id="android-modal" class="modal" hidden data-admin-only role="dialog" aria-modal="true" aria-labelledby="android-title">
         <div class="modal-card admin-card android-card">
             <div class="admin-section-header">
                 <h2 id="android-title">旧版安卓授权</h2>
@@ -345,7 +504,7 @@
 
 
     <!-- Announcement Modal -->
-    <div id="announcement-modal" class="modal">
+    <div id="announcement-modal" class="modal" hidden>
         <div class="modal-card ticket-card announcement-card">
             <div class="ticket-modal-header">
                 <div class="ticket-title-block">
@@ -406,7 +565,7 @@
     </div>
 
     <!-- Support Ticket Modal -->
-    <div id="ticket-modal" class="modal">
+    <div id="ticket-modal" class="modal" hidden>
         <div class="modal-card ticket-card">
             <div class="ticket-modal-header">
                 <div class="ticket-title-block">
@@ -473,7 +632,7 @@
         </div>
     </div>
     <!-- ── Playlist Create Modal ─────────────────────────────── -->
-    <div id="playlist-create-modal" class="modal">
+    <div id="playlist-create-modal" class="modal" hidden>
         <div class="modal-card">
             <h2>➕ 新建歌单</h2>
             <input type="text" id="new-playlist-name" placeholder="输入歌单名称">
@@ -484,7 +643,7 @@
     </div>
 
     <!-- ── Playlist Select Modal ─────────────────────────────── -->
-    <div id="playlist-select-modal" class="modal">
+    <div id="playlist-select-modal" class="modal" hidden>
         <div class="modal-card">
             <h2>添加到歌单</h2>
             <div id="playlist-select-list"></div>
@@ -494,7 +653,7 @@
     <!-- ── Stats Modal ──────────────────────────────────────── -->
 
     <!-- ── Custom cover / lyrics modal ─────────────────────────── -->
-    <div id="custom-asset-modal" class="modal">
+    <div id="custom-asset-modal" class="modal" hidden data-admin-only>
         <div class="modal-card custom-asset-card">
             <h2>🎨 自定义封面和歌词</h2>
             <p id="custom-asset-song-title" class="custom-asset-song-title"></p>
@@ -517,7 +676,7 @@
         </div>
     </div>
 
-    <div id="stats-modal" class="modal">
+    <div id="stats-modal" class="modal" hidden>
         <div class="modal-card" style="text-align: center; max-width: 400px;">
             <h2 style="margin-bottom: 20px; color: #1ed760;">🎵 你的听歌报告</h2>
             <div id="stats-content">加载中...</div>
@@ -526,7 +685,7 @@
     </div>
 
     <!-- ── Location Select Modal ──────────────────────────────── -->
-    <div id="location-select-modal" class="modal">
+    <div id="location-select-modal" class="modal" hidden>
         <div class="modal-card" style="text-align: center; max-width: 450px;">
             <h3 style="margin-bottom: 20px; color: #1ed760;">🌍 设定天气展示地区</h3>
             <div style="display: flex; gap: 10px; margin-bottom: 25px; flex-wrap: wrap;">
@@ -713,10 +872,86 @@
         </dialog>
     </template>
 
-    <script src="native-playback.js?v=1" defer></script>
-    <script src="cover-cache.js?v=2" defer></script>
-    <script src="app.js?v=android-https-1" defer></script>
-    <script src="android-admin.js?v=android-material-1" defer></script>
-    <script src="android-ui.js?v=android-https-1" defer></script>
+    <script>
+        (function () {
+            var status = document.getElementById('login-status');
+            var error = document.getElementById('login-error');
+            var retryButton = document.getElementById('login-retry');
+            var messages = {
+                'zh-CN': ['正在加载登录组件…', '登录组件下载失败。', '登录组件无法启动。', '重试加载'],
+                'zh-TW': ['正在載入登入元件…', '登入元件下載失敗。', '登入元件無法啟動。', '重新載入'],
+                en: ['Loading sign-in…', 'Could not download the sign-in components.', 'Could not start sign-in.', 'Retry loading'],
+                ja: ['ログインを読み込み中…', 'ログインのダウンロードに失敗しました。', 'ログインを開始できませんでした。', '再読み込み'],
+                ko: ['로그인 불러오는 중…', '로그인 구성 요소를 다운로드하지 못했습니다.', '로그인을 시작할 수 없습니다.', '다시 불러오기']
+            };
+            var language;
+            try { language = localStorage.getItem('musiccloud_language'); } catch (_) {}
+            var copy = messages[language] || messages['zh-CN'];
+            var chromium = /\bChrome\/(\d+)\b/.exec(navigator.userAgent);
+            var android = document.documentElement.classList.contains('android-app');
+            var legacy = document.documentElement.classList.contains('android-login') && chromium && Number(chromium[1]) < 93;
+            var scripts = legacy ? ['webview-compat.js?v=lyric-motion-1'] : [
+                'android-theme.js?v=1', 'native-playback.js?v=1', 'cover-cache.js?v=3',
+                'app.js?v=lyric-motion-1', 'android-admin.js?v=session-ui-1', 'android-ui.js?v=lyric-motion-1'
+            ];
+            var scriptIndex = 0;
+
+            document.getElementById('login-form').addEventListener('submit', function (event) {
+                event.preventDefault();
+            });
+
+            function finishStartup() {
+                try {
+                    if (android && !window.musicCloudAndroidUI) throw new Error('Android controls did not load');
+                    window.startMusicCloud();
+                } catch (startupError) {
+                    status.textContent = '';
+                    error.textContent = copy[2] + (chromium ? ' (Chromium ' + chromium[1] + ')' : '');
+                    console.error('MusicCloud failed to start', startupError);
+                }
+            }
+
+            function loadNext(retry) {
+                if (scriptIndex === scripts.length) {
+                    finishStartup();
+                    return;
+                }
+                var script = document.createElement('script');
+                script.src = scripts[scriptIndex] + (retry ? '&retry=' + Date.now() : '');
+                script.onload = function () {
+                    scriptIndex += 1;
+                    loadNext(false);
+                };
+                script.onerror = function () {
+                    script.parentNode.removeChild(script);
+                    if (!retry) {
+                        loadNext(true);
+                        return;
+                    }
+                    status.textContent = '';
+                    error.textContent = copy[1];
+                    retryButton.hidden = false;
+                };
+                document.head.appendChild(script);
+            }
+
+            retryButton.textContent = copy[3];
+            retryButton.addEventListener('click', function () {
+                retryButton.hidden = true;
+                error.textContent = '';
+                status.textContent = copy[0];
+                loadNext(true);
+            });
+            scripts.slice(1).forEach(function (src) {
+                var preload = document.createElement('link');
+                preload.rel = 'preload';
+                preload.as = 'script';
+                preload.href = src;
+                document.head.appendChild(preload);
+            });
+            status.textContent = copy[0];
+            loadNext(false);
+        })();
+    </script>
 </body>
 </html>

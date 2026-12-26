@@ -192,7 +192,7 @@ final class MessageScreens {
         if (attachment.optLong("file_size") > MAX_FILE_SIZE) { activity.notify("附件过大，无法保存。"); return; }
         String path = text(attachment, "url");
         String name = text(attachment, "original_name");
-        activity.saveFile(owner -> api.download(owner, path), name, false, MAX_FILE_SIZE);
+        activity.saveAttachment(owner -> api.download(owner, path), name, MAX_FILE_SIZE);
     }
 
     static CharSequence markdown(String input) {

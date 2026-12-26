@@ -35,10 +35,13 @@ record PlaybackSource(Kind kind, long playlistId, String name, String query) {
         };
     }
 
+    PlaybackSource withoutSearch() {
+        return query.isEmpty() ? this : new PlaybackSource(kind, playlistId, name, "");
+    }
+
     PlaybackSource forSong(MusicCatalog.Song song) {
         if (!includes(song)) return home(song);
-        return song.matches(query.trim().toLowerCase(Locale.ROOT)) ? this
-                : new PlaybackSource(kind, playlistId, name, "");
+        return song.matches(query.trim().toLowerCase(Locale.ROOT)) ? this : withoutSearch();
     }
 
     Bundle metadata(long user) {

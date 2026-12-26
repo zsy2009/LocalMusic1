@@ -29,6 +29,8 @@ if ('serviceWorker' in navigator) {
 const loginPanel  = document.getElementById("login-panel");
 const playerPanel = document.getElementById("player-panel");
 const loginError  = document.getElementById("login-error");
+const loginStatus = document.getElementById("login-status");
+const loginBtn    = document.getElementById("login-btn");
 const loginPassword = document.getElementById("password");
 const loginPasswordToggle = document.getElementById("login-password-toggle");
 
@@ -176,7 +178,6 @@ const customAssetCloseBtn    = document.getElementById("custom-asset-close-btn")
 let allSongsRaw = [];
 let songMap = {};
 let libraryTree = { root: [], folders: {} };
-let currentFolderContext = "root";
 
 let currentViewPlaylist = [];
 let currentPlayingPlaylist = [];
@@ -184,12 +185,17 @@ let currentPlayingIndex = -1;
 let currentSongId = null;
 
 let lyricsData = [];
+let lyricSession = null;
+let translateLyrics = localStorage.getItem("musiccloud_translate_lyrics") === "1";
+const translationButtons = document.querySelectorAll(".lyric-translation-toggle");
 let currentLyricIndex = -1;
 let lyricLineEls = [];
 let mobileLyricLineEls = [];
 let activeLyricEl = null;
 let activeMobileLyricEl = null;
 let lyricScrollFrame = 0;
+let lyricEntrance = null;
+const reducedLyricMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
 // Playback Modes: 0=List Loop, 1=Single Loop, 2=Shuffle
 const MODES = [
@@ -237,6 +243,7 @@ const ANNOUNCEMENT_MAX_ATTACHMENTS = 10;
 const LAST_PLAYED_KEY = "musiccloud_last_played";
 
 /* ── Auth helpers ──────────────────────────────────────────────── */
+let userProfile = null;
 function getToken() { return localStorage.getItem("musiccloud_token"); }
 function setToken(token) { localStorage.setItem("musiccloud_token", token); }
 function hasToken() { return Boolean(getToken()); }
@@ -263,12 +270,37 @@ async function fetchPlayerData(url, options) {
     return fetch(url, options);
 }
 
+async function fetchSessionProfile(token, signal) {
+    const response = await fetchPlayerData(`${API_BASE}/api/users/me`, {
+        cache: "no-store",
+        headers: { Authorization: `Bearer ${token}` },
+        signal,
+    });
+    if (response.status === 401 || response.status === 403) return null;
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const profile = await response.json();
+    if (!profile?.Username || profile.IsActive !== true) throw new Error("Invalid session profile");
+    return profile;
+}
+
+function clearSession() {
+    localStorage.removeItem("musiccloud_token");
+    userProfile = null;
+    playerPanel.hidden = true;
+    document.querySelectorAll(".modal.show").forEach(closeModal);
+    loginPassword.value = "";
+    loginPassword.type = "password";
+    updateLoginPasswordToggle();
+    loginPanel.hidden = false;
+    return nativePlayback?.clear();
+}
+
 let authExpiredHandled = false;
 function handleAuthExpired() {
     if (authExpiredHandled) return;
     authExpiredHandled = true;
-    localStorage.removeItem("musiccloud_token");
-    nativePlayback?.clear();
+    loginBtn.disabled = true;
+    clearSession();
     try { showToast("登录状态已失效，请重新登录", true); } catch (_) {}
     setTimeout(() => window.location.reload(), 700);
 }
@@ -410,6 +442,8 @@ const I18N = {
         "unknown": "未知",
         "enterCredentials": "请输入用户名和密码",
         "loginFailed": "登录失败",
+        "loginChecking": "正在验证账号…",
+        "loginTimeout": "服务器响应超时，请重试。",
         "networkError": "网络错误，无法连接服务器",
         "allFieldsRequired": "请填写所有字段",
         "userCreateSuccess": "用户创建成功",
@@ -556,6 +590,8 @@ const I18N = {
         "unknown": "Unknown",
         "enterCredentials": "请输入用户名和密码",
         "loginFailed": "登录失败",
+        "loginChecking": "正在驗證帳號…",
+        "loginTimeout": "伺服器回應逾時，請再試一次。",
         "networkError": "网络错误，无法连接服务器",
         "allFieldsRequired": "Please fill in all fields",
         "userCreateSuccess": "User created",
@@ -702,6 +738,8 @@ const I18N = {
         "unknown": "Unknown",
         "enterCredentials": "Please enter username and password",
         "loginFailed": "Login failed",
+        "loginChecking": "Checking your account…",
+        "loginTimeout": "The server took too long to respond. Please try again.",
         "networkError": "Network error. Cannot connect to server.",
         "allFieldsRequired": "Please fill in all fields",
         "userCreateSuccess": "User created",
@@ -848,6 +886,8 @@ const I18N = {
         "unknown": "Unknown",
         "enterCredentials": "Please enter username and password",
         "loginFailed": "Login failed",
+        "loginChecking": "アカウントを確認中…",
+        "loginTimeout": "サーバーの応答がタイムアウトしました。もう一度お試しください。",
         "networkError": "Network error. Cannot connect to server.",
         "allFieldsRequired": "Please fill in all fields",
         "userCreateSuccess": "User created",
@@ -994,6 +1034,8 @@ const I18N = {
         "unknown": "Unknown",
         "enterCredentials": "Please enter username and password",
         "loginFailed": "Login failed",
+        "loginChecking": "계정을 확인하는 중…",
+        "loginTimeout": "서버 응답 시간이 초과되었습니다. 다시 시도해 주세요.",
         "networkError": "Network error. Cannot connect to server.",
         "allFieldsRequired": "Please fill in all fields",
         "userCreateSuccess": "User created",
@@ -1759,6 +1801,13 @@ const I18N_COVER_CACHE = {
 };
 for (const lang of I18N_LANGS) Object.assign(I18N[lang], I18N_COVER_CACHE[lang]);
 
+I18N_LANGS.forEach((lang, i) => Object.assign(I18N[lang], {
+    translateOn: ["中文翻译 · 开", "中文翻譯 · 開", "Chinese translation · On", "中国語訳 · オン", "중국어 번역 · 켜짐"][i],
+    translateOff: ["中文翻译 · 关", "中文翻譯 · 關", "Chinese translation · Off", "中国語訳 · オフ", "중국어 번역 · 꺼짐"][i],
+    translating: ["翻译中…", "翻譯中…", "Translating…", "翻訳中…", "번역 중…"][i],
+    translationFailed: ["翻译失败 · 关闭", "翻譯失敗 · 關閉", "Translation failed · Turn off", "翻訳失敗 · オフにする", "번역 실패 · 끄기"][i],
+}));
+
 let currentLang = localStorage.getItem(I18N_LANG_KEY) || "zh-CN";
 if (!I18N_LANGS.includes(currentLang)) currentLang = "zh-CN";
 
@@ -1872,15 +1921,11 @@ function applyI18n() {
         sel.setAttribute('aria-label', t('language'));
     });
 
-    setAttr('#username', 'placeholder', 'username');
-    setAttr('#password', 'placeholder', 'password');
+    setText('#login-title', 'signIn');
+    setText('#login-username-label', 'username');
+    setText('#login-password-label', 'password');
     setText('#login-btn', 'login');
-    if (isAndroidLogin) {
-        setText('#android-login-title', 'signIn');
-        setAttr('#username', 'aria-label', 'username');
-        setAttr('#password', 'aria-label', 'password');
-        updateLoginPasswordToggle();
-    }
+    updateLoginPasswordToggle();
     setAttr('#mobile-menu-btn', 'title', 'menu');
     setAttr('#user-avatar', 'alt', 'avatar');
     setAttr('#hover-card-avatar', 'alt', 'avatar');
@@ -2042,7 +2087,7 @@ function applyI18n() {
 }
 
 async function rerenderCurrentViewForLanguage() {
-    if (!playerPanel || playerPanel.style.display === "none") return;
+    if (playerPanel.hidden) return;
     if (window.musicCloudAndroidUI?.rerenderFilter()) return;
     if (currentViewContext.type === "folder") {
         renderDirectory(currentViewContext.value || "root");
@@ -2068,6 +2113,7 @@ async function refreshLocalizedDynamicSurfacesForLanguage() {
         if (adminBanRecordsCache.length || adminBanList?.children.length) renderAdminBans(adminBanRecordsCache);
     }
     if (isNoLyricsNoticeVisible) showNoLyricsNotice();
+    updateTranslationButtons();
 }
 
 async function setLanguage(lang) {
@@ -2086,13 +2132,6 @@ function bindLanguageSelector() {
     });
 }
 
-document.addEventListener('DOMContentLoaded', () => {
-    bindLanguageSelector();
-    applyI18n();
-    coverCache.bindSettings(t, fetchCoverCatalog, refreshLibraryCovers);
-});
-
-
 function serializePlaybackContext(context = currentViewContext) {
     if (!context) return { type: "folder", value: "root" };
     if (context.type === "playlist" && context.value) {
@@ -2110,7 +2149,7 @@ function saveLastPlayedSong(song) {
 
     const payload = {
         songId: song.SongID,
-        context: serializePlaybackContext(currentViewContext),
+        context: serializePlaybackContext(currentPlayingContext),
         savedAt: Date.now(),
     };
 
@@ -2331,8 +2370,18 @@ async function fetchMyPlaylists() {
 }
 
 /* ── Modal helpers ─────────────────────────────────────────────── */
-function openModal(modal) { modal.classList.add("show"); }
-function closeModal(modal) { modal.classList.remove("show"); }
+function openModal(modal) {
+    if (!userProfile || !hasToken() || (modal.hasAttribute("data-admin-only") && !isCurrentUserAdmin())) return false;
+    modal.hidden = false;
+    modal.classList.add("show");
+    return true;
+}
+
+function closeModal(modal) {
+    if (!modal) return;
+    modal.hidden = true;
+    modal.classList.remove("show");
+}
 
 // Click overlay to close
 document.querySelectorAll(".modal").forEach(m => {
@@ -2347,9 +2396,9 @@ if (announcementModal) announcementModal.addEventListener("click", (e) => e.stop
 
 // Global click to close any open modal
 document.addEventListener("click", () => {
-    if (profileModal) profileModal.classList.remove("show");
-    if (adminModal) adminModal.classList.remove("show");
-    if (announcementModal) announcementModal.classList.remove("show");
+    closeModal(profileModal);
+    closeModal(adminModal);
+    closeModal(announcementModal);
 });
 
 /* ── Support tickets ───────────────────────────────────────────── */
@@ -2690,15 +2739,14 @@ async function loadTicketDetail(ticketId, options = {}) {
 }
 
 async function openTicketModal(prefill = {}) {
-    if (!ticketModal) return;
-    if (profileModal) profileModal.classList.remove("show");
-    if (adminModal) adminModal.classList.remove("show");
+    if (!ticketModal || !openModal(ticketModal)) return;
+    closeModal(profileModal);
+    closeModal(adminModal);
     if (ticketCreateSection) ticketCreateSection.style.display = isCurrentUserAdmin() ? "none" : "block";
     if (ticketTitleInput && prefill.title) ticketTitleInput.value = prefill.title;
     if (ticketBodyInput && prefill.body) ticketBodyInput.value = prefill.body;
     setTicketMessage(ticketCreateMsg, "");
     setTicketMessage(ticketReplyMsg, "");
-    openModal(ticketModal);
     if (prefill.title && !isCurrentUserAdmin()) window.musicCloudAndroidUI?.setModalPane(ticketModal, 'create');
     await loadTickets(true);
 }
@@ -3062,14 +3110,12 @@ async function loadAnnouncementTargets() {
 }
 
 async function openAnnouncementModal() {
-    if (!announcementModal) return;
-    if (!requireValidTokenBeforeFetch()) return;
-    if (profileModal) profileModal.classList.remove("show");
-    if (adminModal) adminModal.classList.remove("show");
-    if (ticketModal) ticketModal.classList.remove("show");
+    if (!announcementModal || !openModal(announcementModal)) return;
+    closeModal(profileModal);
+    closeModal(adminModal);
+    closeModal(ticketModal);
     if (announcementCreateSection) announcementCreateSection.style.display = isCurrentUserAdmin() ? "block" : "none";
     setAnnouncementMessage(announcementCreateMsg, "");
-    openModal(announcementModal);
     await loadAnnouncementTargets();
     await loadAnnouncements(true);
 }
@@ -3188,46 +3234,44 @@ if (announcementDeleteBtn) {
 }
 
 /* ── User profile ──────────────────────────────────────────────── */
-async function loadUserProfile() {
-    try {
-        const resp = await fetch(`${API_BASE}/api/users/me`, { headers: authHeaders() });
-        if (!resp.ok) return;
-        const user = await resp.json();
-        const nickname = user.Nickname || user.Username;
-        const avatarUrl = user.AvatarUrl ? API_BASE + user.AvatarUrl : "";
-        userNickname.textContent = nickname;
-        profileNick.value = user.Nickname || "";
-        userAvatar.src = avatarUrl;
-        userProfile = user;  // make available globally for weather / location logic
-        document.dispatchEvent(new Event("musiccloud:profile-loaded"));
-        applyVisualizerPreference(user.VisualizerEnabled);
-        syncAnnouncementAdminUi();
+function applyUserProfile(user) {
+    userProfile = user;
+    const nickname = user.Nickname || user.Username;
+    const avatarUrl = user.AvatarUrl ? API_BASE + user.AvatarUrl : "";
+    userNickname.textContent = nickname;
+    profileNick.value = user.Nickname || "";
+    userAvatar.src = avatarUrl;
+    const hoverAvatar = document.getElementById("hover-card-avatar");
+    const hoverNick = document.getElementById("hover-card-nickname");
+    if (hoverAvatar) hoverAvatar.src = avatarUrl;
+    if (hoverNick) hoverNick.textContent = nickname;
+    const mobileAvatar = document.getElementById("mobile-user-avatar");
+    const mobileNickname = document.getElementById("mobile-user-nickname");
+    if (mobileAvatar) mobileAvatar.src = avatarUrl;
+    if (mobileNickname) mobileNickname.textContent = nickname;
 
-        if (user.Role === "Admin") {
-            adminPanelBtn.style.display = "flex";
-            const syncBtn = document.getElementById("nav-sync-library");
-            if (syncBtn) syncBtn.style.display = "block";
-            [pwdOld, pwdNew, pwdConfirm, pwdSaveBtn].forEach(el => { if (el) el.disabled = true; });
-            if (pwdSaveBtn) pwdSaveBtn.title = t('adminPasswordLocked');
-        } else {
-            [pwdOld, pwdNew, pwdConfirm, pwdSaveBtn].forEach(el => { if (el) el.disabled = false; });
-            if (pwdSaveBtn) pwdSaveBtn.removeAttribute('title');
-        }
-        // Sync hover card
-        const hoverAvatar = document.getElementById("hover-card-avatar");
-        const hoverNick = document.getElementById("hover-card-nickname");
-        if (hoverAvatar) hoverAvatar.src = avatarUrl;
-        if (hoverNick) hoverNick.textContent = nickname;
-    } catch (e) { console.error("loadUserProfile error:", e); }
+    const isAdmin = isCurrentUserAdmin();
+    adminPanelBtn.style.display = isAdmin ? "flex" : "none";
+    const syncBtn = document.getElementById("nav-sync-library");
+    if (syncBtn) syncBtn.style.display = isAdmin ? "block" : "none";
+    [pwdOld, pwdNew, pwdConfirm, pwdSaveBtn].forEach(el => { if (el) el.disabled = isAdmin; });
+    if (isAdmin) pwdSaveBtn.title = t("adminPasswordLocked");
+    else pwdSaveBtn.removeAttribute("title");
+
+    applyVisualizerPreference(user.VisualizerEnabled);
+    syncAnnouncementAdminUi();
+    document.dispatchEvent(new Event("musiccloud:profile-loaded"));
 }
 
 // Open profile modal
-profileBtn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    if (adminModal) adminModal.classList.remove("show");
-    if (announcementModal) announcementModal.classList.remove("show");
-    profileModal.classList.toggle("show");
-});
+function toggleProfileModal(event) {
+    event.stopPropagation();
+    if (!profileModal.hidden) return closeModal(profileModal);
+    if (!openModal(profileModal)) return;
+    closeModal(adminModal);
+    closeModal(announcementModal);
+}
+profileBtn.addEventListener("click", toggleProfileModal);
 profileClose.addEventListener("click", () => closeModal(profileModal));
 
 // Save nickname
@@ -3239,6 +3283,7 @@ profileSaveBtn.addEventListener("click", async () => {
             method: "PUT", headers: authHeaders(),
             body: JSON.stringify({ nickname: nick }),
         });
+        throwIfUnauthorized(resp);
         if (!resp.ok) throw new Error();
         userNickname.textContent = nick;
         showToast(t("profileNicknameUpdated"));
@@ -3257,6 +3302,7 @@ avatarUpload.addEventListener("change", async () => {
             headers: { "Authorization": `Bearer ${getToken()}` },
             body: formData,
         });
+        throwIfUnauthorized(resp);
         if (!resp.ok) throw new Error();
         const data = await resp.json();
         userAvatar.src = API_BASE + data.avatar_url + "?t=" + Date.now();
@@ -3285,6 +3331,7 @@ pwdSaveBtn.addEventListener("click", async () => {
             method: "PUT", headers: authHeaders(),
             body: JSON.stringify({ old_password: oldPwd, new_password: newPwd }),
         });
+        throwIfUnauthorized(resp);
         if (!resp.ok) {
             const err = await resp.json().catch(() => ({}));
             profileMsg.textContent = err.detail || t("passwordChangeFailed");
@@ -3294,11 +3341,7 @@ pwdSaveBtn.addEventListener("click", async () => {
         profileMsg.textContent = t("passwordChanged");
         profileMsg.classList.add("success");
         pwdOld.value = pwdNew.value = pwdConfirm.value = "";
-        setTimeout(async () => {
-            localStorage.removeItem("musiccloud_token");
-            await nativePlayback?.clear();
-            location.reload();
-        }, 1500);
+        setTimeout(signOut, 1500);
     } catch (e) { profileMsg.textContent = t("requestFailed"); profileMsg.classList.add("error"); }
 });
 
@@ -3547,14 +3590,12 @@ async function loadAdminUsers() {
 // Admin panel button
 adminPanelBtn.addEventListener("click", (e) => {
     e.stopPropagation();
-    if (!requireValidTokenBeforeFetch()) return;
-    if (profileModal) profileModal.classList.remove("show");
-    if (announcementModal) announcementModal.classList.remove("show");
-    adminModal.classList.toggle("show");
-    if (adminModal.classList.contains("show")) {
-        loadAdminUsers();
-        loadAdminBans();
-    }
+    if (!adminModal.hidden) return closeModal(adminModal);
+    if (!openModal(adminModal)) return;
+    closeModal(profileModal);
+    closeModal(announcementModal);
+    loadAdminUsers();
+    loadAdminBans();
 });
 adminClose.addEventListener("click", () => closeModal(adminModal));
 if (adminRefreshBtn) adminRefreshBtn.addEventListener("click", () => { loadAdminUsers(); loadAdminBans(); });
@@ -3729,11 +3770,12 @@ if (adminUserList) {
 }
 
 // Logout
-logoutBtn.addEventListener("click", async () => {
-    localStorage.removeItem("musiccloud_token");
-    await nativePlayback?.clear();
-    window.location.reload();
-});
+async function signOut() {
+    loginBtn.disabled = true;
+    try { await clearSession(); }
+    finally { window.location.reload(); }
+}
+logoutBtn.addEventListener("click", signOut);
 
 // ── Stats modal ──────────────────────────────────────────────────
 const viewStatsBtn = document.getElementById("view-stats-btn");
@@ -3757,7 +3799,7 @@ function renderRankList(items, maxVal, labelFn) {
 
 if (viewStatsBtn) {
     viewStatsBtn.addEventListener("click", async () => {
-        statsModal.classList.add("show");
+        if (!openModal(statsModal)) return;
         statsContent.innerHTML = t("statsLoading");
 
         try {
@@ -3861,19 +3903,25 @@ function resetPlayerUI() {
     songAlbum.onclick = null;
     artistList.innerHTML = "";
     currentSongId = null;
+    currentPlayingSong = null;
+    currentPlayingContext = null;
     document.getElementById("left-panel").classList.add("idle-state");
 }
 
-async function initPlayer() {
-    loginPanel.style.display = "none";
-    playerPanel.style.display = "block";
+async function initPlayer(user) {
+    const token = getToken();
     resetPlayerUI();
-    const playbackConnection = nativePlayback?.attach(getToken());
+    applyUserProfile(user);
+    loginPanel.hidden = true;
+    playerPanel.hidden = false;
+    loginPassword.value = "";
+    const playbackConnection = nativePlayback?.attach(token);
     await Promise.all([fetchFavorites(), fetchMyPlaylists()]);
-    await loadUserProfile();
+    if (token !== getToken()) return;
     void initLocationAndWeather();
     await loadLibrary();
     await playbackConnection;
+    if (token !== getToken()) return;
     const nativeSong = nativePlayback && songMap[nativePlayback.id];
     if (nativeSong && !currentSongId) {
         currentPlayingPlaylist = nativePlayback.queueIds.map(id => songMap[Number(id)]).filter(Boolean);
@@ -3905,49 +3953,76 @@ async function initPlayer() {
 }
 
 /* Login */
+async function requestSignIn(username, password, signal) {
+    const response = await fetch(`${API_BASE}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, password }),
+        cache: "no-store",
+        redirect: "error",
+        signal,
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+        const detail = data?.detail;
+        const message = typeof detail === "string" ? detail
+            : [detail?.message, detail?.reason, detail?.contact].filter(Boolean).join("\n");
+        return { error: message || t("loginFailed") };
+    }
+    const token = data?.access_token;
+    if (signal.aborted) return { error: t("loginTimeout") };
+    const user = typeof token === "string" && token ? await fetchSessionProfile(token, signal) : null;
+    return user ? { token, user } : { error: t("loginFailed") };
+}
+
 async function performLogin() {
+    if (loginBtn.disabled || !playerPanel.hidden) return;
     const username = document.getElementById("username").value.trim();
-    const password = loginPassword.value.trim();
+    const password = loginPassword.value;
     loginError.textContent = "";
 
     if (!username || !password) return loginError.textContent = t("enterCredentials");
 
+    loginBtn.disabled = true;
+    if (loginStatus) loginStatus.textContent = t("loginChecking");
+    let timeoutId;
+    let sessionToken;
     try {
-        const resp = await fetch(`${API_BASE}/api/auth/login`, {
-            method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ username, password }),
+        const controller = new AbortController();
+        const deadline = new Promise(resolve => {
+            timeoutId = setTimeout(() => {
+                resolve({ error: t("loginTimeout") });
+                controller.abort();
+            }, 15000);
         });
-        if (!resp.ok) {
-            const err = await resp.json().catch(() => ({}));
-            if (err.detail && typeof err.detail === "object") {
-                const parts = [err.detail.message, err.detail.reason, err.detail.contact].filter(Boolean);
-                return loginError.textContent = parts.join("\n");
+        const { token, user, error } = await Promise.race([
+            requestSignIn(username, password, controller.signal), deadline,
+        ]);
+        clearTimeout(timeoutId);
+        if (error) return loginError.textContent = error;
+        setToken(token);
+        sessionToken = token;
+        await initPlayer(user);
+    } catch (error) {
+        if (playerPanel.hidden) {
+            if (sessionToken && getToken() === sessionToken) {
+                localStorage.removeItem("musiccloud_token");
+                userProfile = null;
             }
-            return loginError.textContent = err.detail || t("loginFailed");
+            loginError.textContent = t("networkError");
         }
-        const data = await resp.json();
-        setToken(data.access_token);
-        await initPlayer();
-    } catch (e) { loginError.textContent = t("networkError"); }
+        console.error("MusicCloud sign-in failed", error);
+    } finally {
+        clearTimeout(timeoutId);
+        if (loginStatus) loginStatus.textContent = "";
+        loginBtn.disabled = false;
+    }
 }
 
-if (isAndroidLogin) {
-    loginPasswordToggle.addEventListener('click', () => {
-        loginPassword.type = loginPassword.type === 'password' ? 'text' : 'password';
-        updateLoginPasswordToggle();
-    });
-}
-
-const loginForm = document.getElementById("login-form");
-const loginBtn = document.getElementById("login-btn");
-if (loginForm) {
-    loginForm.addEventListener("submit", async (event) => {
-        event.preventDefault();
-        await performLogin();
-    });
-} else if (loginBtn) {
-    loginBtn.addEventListener("click", performLogin);
-}
+loginPasswordToggle.addEventListener('click', () => {
+    loginPassword.type = loginPassword.type === 'password' ? 'text' : 'password';
+    updateLoginPasswordToggle();
+});
 
 /* ── Load library ──────────────────────────────────────────────── */
 async function fetchCoverCatalog() {
@@ -4033,7 +4108,6 @@ async function loadLibrary() {
 function renderDirectory(folderName, focusSongId) {
     libraryRender++;
     const android = window.musicCloudAndroidUI;
-    currentFolderContext = folderName;
     currentViewContext = { type: 'folder', value: folderName };
     centerNav.innerHTML = "";
     centerList.innerHTML = "";
@@ -4239,6 +4313,8 @@ function buildSongRow(song, idx) {
     info.appendChild(titleDiv);
     info.appendChild(artistDiv);
     info.addEventListener("click", () => {
+        // The queue keeps its source even when the user browses elsewhere between tracks.
+        currentPlayingContext = { type: currentViewContext.type, value: currentViewContext.value };
         currentPlayingPlaylist = [...currentViewPlaylist];
         currentPlayingIndex = idx;
         playSong(song);
@@ -4326,13 +4402,12 @@ function updateSongCustomAssetState(songId, patch = {}) {
 }
 
 async function openCustomAssetModal(song) {
-    if (!customAssetModal || !song?.SongID) return;
+    if (!customAssetModal || !song?.SongID || !openModal(customAssetModal)) return;
     currentCustomAssetSong = song;
     customAssetSongTitle.textContent = (song.Title || t("unknownSong")) + " · ID " + song.SongID;
     customCoverUpload.value = "";
     customLyricsText.value = "";
     setCustomAssetMessage("");
-    openModal(customAssetModal);
     try {
         const resp = await fetch(API_BASE + "/api/custom-assets/" + song.SongID, { headers: authHeaders() });
         if (!resp.ok) throw new Error("asset status failed");
@@ -4435,9 +4510,8 @@ function renderPlaylistSelectList() {
     });
 }
 
-async function renderPlaylist(playlist) {
+async function renderPlaylist(playlist, focusSongId) {
     const request = ++libraryRender;
-    currentFolderContext = playlist.Name;
     currentViewContext = { type: 'playlist', value: playlist };
     centerNav.innerHTML = "";
     centerList.innerHTML = "";
@@ -4472,7 +4546,7 @@ async function renderPlaylist(playlist) {
             empty.textContent = t("emptyPlaylist");
             centerList.appendChild(empty);
         } else {
-            songs.forEach((song, idx) => centerList.appendChild(buildSongRow(song, idx)));
+            appendSongRows(focusSongId);
         }
     } catch (e) {
         if (libraryRender !== request) return;
@@ -4485,19 +4559,26 @@ async function renderPlaylist(playlist) {
 }
 
 /* ── Filter & Search Logic ─────────────────────────────────────── */
+function renderUnfilteredList(context, focusSongId) {
+    if (context.type === "playlist") return renderPlaylist(context.value, focusSongId);
+    if (context.type === "favorites") return renderFavorites(focusSongId);
+    renderDirectory(context.value || "root", focusSongId);
+}
+
 searchInput.addEventListener("input", (e) => {
     const keyword = e.target.value.trim().toLowerCase();
     if (window.musicCloudAndroidUI?.handleSearch(keyword)) return;
-    if (!keyword) return renderDirectory(currentFolderContext);
+    if (!keyword) return renderUnfilteredList(currentViewContext);
     filterAndRenderList("search", keyword);
 });
 
 function filterAndRenderList(type, keyword, focusSongId) {
     libraryRender++;
+    currentViewContext = { ...currentViewContext, filter: type };
     centerNav.innerHTML = ""; centerList.innerHTML = "";
     
     const backBtn = document.createElement("button"); backBtn.className = "nav-back"; backBtn.textContent = t("clearFilter");
-    backBtn.addEventListener("click", () => renderDirectory(currentFolderContext)); centerNav.appendChild(backBtn);
+    backBtn.addEventListener("click", () => renderUnfilteredList(currentViewContext)); centerNav.appendChild(backBtn);
 
     let filtered = [];
     if (type === "search") {
@@ -4923,10 +5004,9 @@ async function playSong(song, options = {}) {
     document.getElementById("left-panel").classList.remove("idle-state");
 
     currentPlayingSong = song;
-    currentPlayingContext = { ...currentViewContext };
 
     currentSongId = song.SongID;
-    if (isAndroidApp) resetLyricsView();
+    resetLyricsView();
     activeAudioSource?.controller.abort();
     currentAudioInfo = null;
     availableAudioQualities = ['original'];
@@ -5097,9 +5177,10 @@ playerFavBtn.addEventListener("click", (e) => {
 });
 
 // Nav-favorites — render "我喜欢的音乐" in center panel
-navFavorites.addEventListener("click", async () => {
+navFavorites.addEventListener("click", () => renderFavorites());
+
+async function renderFavorites(focusSongId) {
     const request = ++libraryRender;
-    currentFolderContext = "favorites";
     currentViewContext = { type: 'favorites', value: null };
     centerNav.innerHTML = "";
     centerList.innerHTML = "";
@@ -5133,7 +5214,7 @@ navFavorites.addEventListener("click", async () => {
             empty.textContent = t("noFavorites");
             centerList.appendChild(empty);
         } else {
-            songs.forEach((s, idx) => centerList.appendChild(buildSongRow(s, idx)));
+            appendSongRows(focusSongId);
         }
     } catch (e) {
         if (libraryRender !== request) return;
@@ -5143,7 +5224,7 @@ navFavorites.addEventListener("click", async () => {
         centerList.appendChild(err);
     }
     android?.libraryRendered();
-});
+}
 
 // ── Sync library button ────────────────────────────────────────
 const syncLibraryBtn = document.getElementById("nav-sync-library");
@@ -5197,16 +5278,29 @@ if (syncLibraryBtn) {
         const song = currentPlayingSong;
         if (!song) return;
 
-        let activeRow = centerList.querySelector(`.song-item[data-songid="${song.SongID}"]`);
+        searchInput.blur();
+        const source = currentPlayingContext;
+        const collection = source?.type === "playlist" || source?.type === "favorites";
+        const sameCollection = source?.type === currentViewContext.type
+            && source?.value?.PlaylistID === currentViewContext.value?.PlaylistID;
+        let activeRow = !currentViewContext.filter && (!collection || sameCollection)
+            && centerList.querySelector(`.song-item[data-songid="${song.SongID}"]`);
+        if (collection && !activeRow) {
+            window.musicCloudAndroidUI?.prepareCollection(source);
+            const loading = renderUnfilteredList(source, song.SongID);
+            const view = libraryRender;
+            await loading;
+            if (view !== libraryRender || song !== currentPlayingSong) return;
+            activeRow = updatePlayingRowHighlight(song.SongID);
+        }
         if (!activeRow) {
             renderSongHome(songMap[song.SongID] || song);
-            const view = libraryRender;
-            await new Promise(resolve => requestAnimationFrame(resolve));
-            if (view !== libraryRender || currentPlayingSong?.SongID !== song.SongID) return;
             activeRow = updatePlayingRowHighlight(song.SongID);
         }
 
         if (activeRow) {
+            await new Promise(resolve => requestAnimationFrame(resolve));
+            if (!activeRow.isConnected || song !== currentPlayingSong) return;
             scrollSongRowIntoComfortView(activeRow, { smooth: true });
             flashSongRow(activeRow);
         }
@@ -5232,7 +5326,64 @@ if (!nativePlayback) audioPlayer.addEventListener("ended", () => {
 
 /* Lyrics Logic: low-end friendly sync */
 
+function updateTranslationButtons() {
+    const key = !translateLyrics ? "translateOff" : lyricSession?.loading ? "translating"
+        : lyricSession?.failed ? "translationFailed" : "translateOn";
+    translationButtons.forEach(button => {
+        button.hidden = !lyricSession?.revision;
+        button.setAttribute("aria-pressed", String(translateLyrics));
+        button.textContent = t(key);
+    });
+}
+
+function setLineTranslation(li, item) {
+    // Generated content stays out of the original lyric text and clipboard.
+    const text = translateLyrics && lyricSession?.lines?.[item.row];
+    if (text) li.dataset.translation = text;
+    else delete li.dataset.translation;
+}
+
+async function updateTranslation() {
+    const session = lyricSession;
+    if (!session?.revision) return;
+    if (translateLyrics && !session.lines && !session.loading) {
+        session.loading = true;
+        updateTranslationButtons();
+        try {
+            const response = await fetch(`${API_BASE}/api/lyrics/${session.songId}/translation?revision=${encodeURIComponent(session.revision)}`,
+                { method: "POST", headers: authHeaders() });
+            if (!response.ok) throw new Error();
+            const result = await response.json();
+            if (result.translation_id !== session.revision || !result.translations) throw new Error();
+            session.lines = result.translations;
+        } catch {
+            session.failed = true;
+        } finally {
+            session.loading = false;
+        }
+        if (session !== lyricSession) return;
+    }
+    updateTranslationButtons();
+    for (const elements of [lyricLineEls, mobileLyricLineEls]) {
+        elements.forEach((li, idx) => setLineTranslation(li, lyricsData[idx]));
+    }
+    if (currentLyricIndex >= 0) updateActiveLyric(currentLyricIndex);
+}
+
+translationButtons.forEach(button => button.addEventListener("click", () => {
+    if (!lyricSession?.revision) return;
+    translateLyrics = !translateLyrics;
+    localStorage.setItem("musiccloud_translate_lyrics", translateLyrics ? "1" : "0");
+    lyricSession.failed = false;
+    updateTranslation();
+}));
+
 function resetLyricsView() {
+    cancelLyricScroll();
+    lyricEntrance?.cancel();
+    lyricEntrance = null;
+    lyricSession = null;
+    updateTranslationButtons();
     lyricsUL.replaceChildren();
     const mobileLyricsUL = document.getElementById("mobile-lyrics-list");
     if (mobileLyricsUL) mobileLyricsUL.replaceChildren();
@@ -5244,10 +5395,8 @@ function resetLyricsView() {
     activeLyricEl = null;
     activeMobileLyricEl = null;
     isNoLyricsNoticeVisible = false;
-    if (lyricScrollFrame) {
-        cancelAnimationFrame(lyricScrollFrame);
-        lyricScrollFrame = 0;
-    }
+    lyricsContainer.scrollTop = 0;
+    if (mobileLyricsUL) mobileLyricsUL.parentElement.scrollTop = 0;
     window.musicCloudAndroidUI?.resetLyricScroll();
 }
 
@@ -5304,6 +5453,7 @@ function showNoLyricsNotice() {
 function createLyricLine(item, idx) {
     const li = document.createElement("li");
     li.textContent = item.text;
+    setLineTranslation(li, item);
     li.dataset.index = idx;
     li.dataset.time = item.time;
     if (isAndroidApp) {
@@ -5329,28 +5479,24 @@ function renderMobileLyrics() {
 
 async function loadLyrics(songId) {
     resetLyricsView();
-    const request = playbackRequest;
+    const session = lyricSession = { songId };
     try {
         const resp = await fetchPlayerData(`${API_BASE}/api/lyrics/${songId}`, { headers: authHeaders() });
-        if (request !== playbackRequest) return;
+        if (session !== lyricSession) return;
         if (!resp.ok) {
             showNoLyricsNotice();
             return;
         }
         const data = await resp.json();
-        if (request !== playbackRequest) return;
+        if (session !== lyricSession) return;
         if (!data.lyrics || !String(data.lyrics).trim()) {
             showNoLyricsNotice();
             return;
         }
 
+        session.revision = data.translation_id;
+        session.lines = data.translations;
         lyricsData = parseLRC(data.lyrics);
-        if (!lyricsData.length && data.lyrics.trim()) {
-            lyricsData = data.lyrics.split(/\r?\n/)
-                .map(line => line.trim())
-                .filter(Boolean)
-                .map((text, idx) => ({ time: idx * 3, text }));
-        }
         if (!lyricsData.length) {
             showNoLyricsNotice();
             return;
@@ -5363,9 +5509,20 @@ async function loadLyrics(songId) {
         });
         lyricsUL.replaceChildren(fragment);
         renderMobileLyrics();
-        if (isAndroidApp) syncLyricsToTime();
+        // Transform the scroll container, not the list: a transformed list changes
+        // the offset parent of every line while the entrance is running.
+        const viewport = isAndroidApp || window.innerWidth <= 768
+            ? document.getElementById("mobile-lyrics-container") : lyricsContainer;
+        if (lyricMotionEnabled() && viewport?.animate && viewport.clientHeight) {
+            lyricEntrance = viewport.animate([
+                { opacity: .65, transform: "translateY(8px)" },
+                { opacity: 1, transform: "translateY(0)" },
+            ], { duration: 210, easing: "ease-out" });
+        }
+        syncLyricsToTime();
+        updateTranslation();
     } catch (e) {
-        if (request !== playbackRequest) return;
+        if (session !== lyricSession) return;
         console.error("loadLyrics error:", e);
         showNoLyricsNotice();
     }
@@ -5373,14 +5530,23 @@ async function loadLyrics(songId) {
 
 function parseLRC(lrcText) {
     const result = [];
-    const regex = /\[(\d{2}):(\d{2}\.\d{2,3})\](.*)/;
-    for (const line of lrcText.split("\n")) {
-        const match = line.match(regex);
-        if (match && match[3].trim()) {
-            result.push({ time: parseInt(match[1], 10) * 60 + parseFloat(match[2]), text: match[3].trim() });
+    const plain = [];
+    const offset = Number(lrcText.match(/^\s*\[offset:([+-]?\d{1,8})\]\s*$/im)?.[1] || 0) / 1000;
+    const tag = /^\s*\[(\d{1,5}):(\d{1,2})(?:[.:](\d{1,3}))?\]/;
+    lrcText.split(/\r\n?|\n/).forEach((line, row) => {
+        const times = [];
+        let match;
+        while ((match = tag.exec(line))) {
+            const seconds = Number(match[1]) * 60 + Number(match[2]) + Number("0." + (match[3] || 0));
+            times.push(Math.max(0, seconds - offset));
+            line = line.slice(match[0].length);
         }
-    }
-    return result.sort((a, b) => a.time - b.time);
+        const text = line.trim();
+        if (!text || (!times.length && /^\[[a-z]+:.*\]$/i.test(text))) return;
+        if (!times.length) plain.push({ time: plain.length * 3, text, row });
+        times.forEach(time => result.push({ time, text, row }));
+    });
+    return result.length ? result.sort((a, b) => a.time - b.time) : plain;
 }
 
 function findLyricIndex(time) {
@@ -5414,10 +5580,67 @@ lyricsUL.addEventListener("click", (e) => {
     if (li) seekToLyricFromElement(li);
 });
 
-function centerLyricLine(container, line, extraOffset = 0) {
-    if (!container || !line) return;
-    const targetTop = line.offsetTop - (container.clientHeight - line.offsetHeight) / 2 + extraOffset;
-    container.scrollTop = Math.max(0, targetTop);
+function lyricMotionEnabled() {
+    return !reducedLyricMotion.matches && (!isAndroidApp || document.documentElement.classList.contains("mc-motion-enabled"));
+}
+
+function cancelLyricScroll() {
+    if (lyricScrollFrame) cancelAnimationFrame(lyricScrollFrame);
+    lyricScrollFrame = 0;
+}
+
+function scrollLyricsTo(container, top, animate = true) {
+    cancelLyricScroll();
+    const height = container.clientHeight;
+    if (!height) return;
+    const start = container.scrollTop;
+    const target = Math.max(0, Math.min(top, container.scrollHeight - height));
+    const distance = target - start;
+    if (!animate || !lyricMotionEnabled() || Math.abs(distance) > height || Math.abs(distance) < 2) {
+        container.scrollTop = target;
+        return;
+    }
+
+    // Start from the actual scroll position so the next line can interrupt an unfinished move.
+    const nextTime = lyricsData[currentLyricIndex + 1]?.time;
+    const remaining = (nextTime - audioPlayer.currentTime) / (audioPlayer.playbackRate || 1);
+    const duration = Number.isFinite(remaining) ? Math.max(120, Math.min(320, remaining * 650)) : 320;
+    const started = performance.now();
+    function step(now) {
+        const progress = Math.max(0, Math.min(1, (now - started) / duration));
+        const eased = progress * progress * (3 - 2 * progress);
+        container.scrollTop = start + distance * eased;
+        lyricScrollFrame = progress < 1 ? requestAnimationFrame(step) : 0;
+    }
+    lyricScrollFrame = requestAnimationFrame(step);
+}
+
+function centerLyricLine(container, line, extraOffset = 0, animate = true) {
+    if (!container) return;
+    const target = line ? line.offsetTop - (container.clientHeight - line.offsetHeight) / 2 + extraOffset : 0;
+    scrollLyricsTo(container, target, animate);
+}
+
+function positionCurrentLyric(animate = true) {
+    if (isAndroidApp) {
+        window.musicCloudAndroidUI?.updateLyricScroll(animate);
+    } else if (window.innerWidth > 768) {
+        centerLyricLine(lyricsContainer, activeLyricEl, 0, animate);
+    } else {
+        centerLyricLine(document.getElementById("mobile-lyrics-container"), activeMobileLyricEl, 80, animate);
+    }
+}
+
+if (!isAndroidApp) {
+    for (const container of [lyricsContainer, document.getElementById("mobile-lyrics-container")]) {
+        container?.addEventListener("wheel", cancelLyricScroll, { passive: true });
+        container?.addEventListener("touchstart", cancelLyricScroll, { passive: true });
+    }
+    window.addEventListener("resize", () => positionCurrentLyric(false));
+    reducedLyricMotion.addEventListener?.("change", () => {
+        lyricEntrance?.cancel();
+        positionCurrentLyric(false);
+    });
 }
 
 function updateActiveLyric(activeIdx) {
@@ -5432,17 +5655,10 @@ function updateActiveLyric(activeIdx) {
     if (activeMobileLyricEl) activeMobileLyricEl.classList.add("active-lyric");
     if (isAndroidApp) activeMobileLyricEl?.setAttribute("aria-current", "true");
 
-    if (lyricScrollFrame) cancelAnimationFrame(lyricScrollFrame);
+    cancelLyricScroll();
     lyricScrollFrame = requestAnimationFrame(() => {
         lyricScrollFrame = 0;
-        if (isAndroidApp) {
-            window.musicCloudAndroidUI?.updateLyricScroll();
-        } else if (window.innerWidth > 768) {
-            centerLyricLine(lyricsContainer, activeLyricEl);
-        } else {
-            const mobileLyricsContainer = document.getElementById("mobile-lyrics-container");
-            centerLyricLine(mobileLyricsContainer, activeMobileLyricEl, 80);
-        }
+        positionCurrentLyric();
     });
 }
 
@@ -5461,26 +5677,17 @@ audioPlayer.addEventListener("timeupdate", syncLyricsToTime);
 
 async function checkAuthAndInit() {
     const token = getToken();
-    if (!token) return;  // No saved token → show login panel (default)
+    if (!token || !playerPanel.hidden || loginBtn.disabled) return;
 
     try {
-        const resp = await fetchPlayerData(`${API_BASE}/api/users/me`, {
-            headers: { "Authorization": `Bearer ${token}` },
-        });
-        if (token !== getToken()) return;
-        if (resp.status === 401 || resp.status === 403) {
-            localStorage.removeItem("musiccloud_token");
-            nativePlayback?.clear();
-            return;
-        }
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const user = await fetchSessionProfile(token);
+        if (token !== getToken() || !playerPanel.hidden || loginBtn.disabled) return;
+        if (user) await initPlayer(user);
+        else await clearSession();
     } catch (e) {
-        if (nativePlayback && token === getToken()) setTimeout(checkAuthAndInit, 4000);
-        return;
+        if (nativePlayback && token === getToken() && playerPanel.hidden) setTimeout(checkAuthAndInit, 4000);
     }
-    await initPlayer();
 }
-checkAuthAndInit();
 
 // ── Panel resizer (center ↔ right) ──────────────────────────────
 const resizer = document.getElementById("panel-resizer");
@@ -5531,8 +5738,6 @@ if (resizer && rightPanelResize) {
 }
 
 // ── Location & Weather ──────────────────────────────────────────
-let userProfile = null;  // populated by loadUserProfile(), holds current user row
-
 /**
  * Fetch weather for a given location.
  *
@@ -6086,8 +6291,8 @@ if (changeLocBtn) {
     const newBtn = changeLocBtn.cloneNode(true);
     changeLocBtn.parentNode.replaceChild(newBtn, changeLocBtn);
     newBtn.addEventListener('click', async () => {
+        if (!openModal(locModal)) return;
         const generation = nextRegionLoadGeneration();
-        openModal(locModal);
         showSelect(selCountry, true); setSelectLoading(selCountry);
         showSelect(selProvince, false); showSelect(selCity, false); showSelect(selDistrict, false);
         await loadCountryRoot(userProfile?.CountryAdcode || userProfile?.Country || '\u4e2d\u56fd', generation);
@@ -6215,6 +6420,7 @@ audioQualitySelects.forEach(select => {
         const targetId = tab.getAttribute('data-target');
         const target = document.getElementById(targetId);
         if (target) target.classList.add('active');
+        if (targetId === 'view-player') positionCurrentLyric(false);
 
         // Menu button is only visible in the library view.
         if (mobileMenuBtn) {
@@ -6243,8 +6449,6 @@ audioQualitySelects.forEach(select => {
         // Mirror title and artists to mobile player view.
         const mTitle = document.getElementById('mobile-song-title');
         const mArtists = document.getElementById('mobile-artist-list');
-        const mLyrics = document.getElementById('mobile-lyrics-list');
-        const deskLyrics = document.getElementById('lyrics-list');
 
         if (mTitle) mTitle.textContent = songTitle.textContent;
         // 重新构建移动端的专辑与歌手标签，并绑定跨视图跳转点击事件
@@ -6285,22 +6489,11 @@ audioQualitySelects.forEach(select => {
                 });
             }
         }
-        if (mLyrics && deskLyrics) renderMobileLyrics();
-    };
-
-    // Sync mobile user view with profile data
-    const origLoadUser = loadUserProfile;
-    loadUserProfile = async function() {
-        await origLoadUser();
-        const mAva = document.getElementById('mobile-user-avatar');
-        const mNick = document.getElementById('mobile-user-nickname');
-        if (mAva) mAva.src = userAvatar.src;
-        if (mNick) mNick.textContent = userNickname.textContent;
     };
 
     // Bind mobile profile buttons to existing modals
     const mobileProfileBtn = document.getElementById('mobile-profile-btn');
-    if (mobileProfileBtn) mobileProfileBtn.addEventListener('click', () => openModal(profileModal));
+    if (mobileProfileBtn) mobileProfileBtn.addEventListener('click', toggleProfileModal);
 
     const mobileStatsBtn = document.getElementById('mobile-view-stats-btn');
     if (mobileStatsBtn) mobileStatsBtn.addEventListener('click', () => viewStatsBtn.click());
@@ -6331,7 +6524,7 @@ audioQualitySelects.forEach(select => {
 })();
 
 // == 移动端地址栏防遮挡控制逻辑 ==
-document.addEventListener('DOMContentLoaded', () => {
+function bindAddressBarControls() {
     const modeSelect = document.getElementById('address-bar-mode');
     const sliderContainer = document.getElementById('offset-slider-container');
     const offsetSlider = document.getElementById('offset-slider');
@@ -6382,4 +6575,21 @@ document.addEventListener('DOMContentLoaded', () => {
         // 页面加载时执行一次应用初始状态
         updateOffset();
     }
-});
+}
+
+window.startMusicCloud = function () {
+    bindLanguageSelector();
+    applyI18n();
+    coverCache.bindSettings(t, fetchCoverCatalog, refreshLibraryCovers);
+    bindAddressBarControls();
+    document.getElementById("login-form").addEventListener("submit", event => {
+        event.preventDefault();
+        performLogin();
+    });
+    if (loginStatus) loginStatus.textContent = "";
+    loginBtn.disabled = false;
+    checkAuthAndInit();
+};
+
+// Older cached copies of index.html still load this script with defer.
+if (!loginStatus) document.addEventListener('DOMContentLoaded', window.startMusicCloud, { once: true });

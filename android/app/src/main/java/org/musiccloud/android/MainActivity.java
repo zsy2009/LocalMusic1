@@ -89,6 +89,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
     NativeFiles files;
     CoverImages covers;
     CoverCacheSettings coverSettings;
+    SongDownloadSettings downloads;
     JSONObject profile;
     SharedPreferences prefs;
     private MusicCloudApi.Account account;
@@ -143,6 +144,10 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
     private int favoriteRevision;
     private int playlistRevision;
     private int lyricRequest;
+    private String translationId = "";
+    private JSONObject translatedRows;
+    private boolean translating;
+    private boolean translationFailed;
     private int playerMode;
     private float speed;
     private boolean muted;
@@ -162,6 +167,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         covers = new CoverImages(api);
         files = new NativeFiles(this);
         coverSettings = new CoverCacheSettings(this);
+        downloads = new SongDownloadSettings(this);
         player = new NativePlayer(this, this::playbackChanged, this::playerConnected, this::playerDisconnected);
         api.watchAccount(accountChanged);
         network = new NetworkChanges(this, main, this::networkAvailable);
@@ -236,12 +242,14 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         super.onNewIntent(intent);
         setIntent(intent);
         updates.readIntent(intent);
+        if (account != null) downloads.readIntent(intent);
     }
 
     @Override protected void onStart() {
         super.onStart();
         shown = true;
         if (account != null) player.connect();
+        if (playerOpen && playback != null) playback.centerLyric();
         if (returnToSource && current != null && !playerOpen && !selectionMode && tab != R.id.nav_account) {
             locate();
         }
@@ -268,6 +276,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         shown = false;
         returnToSource = current != null && !isChangingConfigurations();
         main.removeCallbacks(progress);
+        if (playback != null) playback.stopLyricMotion();
         stopRhythm();
         super.onStop();
     }
@@ -281,6 +290,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         workers.shutdownNow();
         covers.close();
         coverSettings.close();
+        downloads.close();
         if (exitRequested) api.cancelRequests();
         main.removeCallbacksAndMessages(null);
         super.onDestroy();
@@ -372,8 +382,10 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
                     connecting = false;
                     if (isDestroyed() || owner != api.activeAccount()) return;
                     account = owner;
+                    account.userId = user.optLong("UserID");
                     profile = user;
                     showHome();
+                    downloads.readIntent(getIntent());
                 });
             } catch (Exception failure) {
                 main.post(() -> {
@@ -778,6 +790,17 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         int revision = selectionRevision;
         PopupMenu menu = new PopupMenu(this, anchor);
         action(menu, "加入歌单", () -> extras.choosePlaylist(id -> batchSongs(id, "add", ids, revision)));
+        action(menu, "批量下载", () -> {
+            List<MusicCatalog.Song> chosen = new ArrayList<>();
+            for (var song : library.visibleSongs()) {
+                if (selectedSongs.contains(song.id())) chosen.add(song);
+            }
+            downloads.confirm(chosen, preferredQuality(), () -> {
+                if (selectionRevision != revision) return;
+                clearSelection();
+                library.selection(false, selectedSongs, batchBusy, -1);
+            });
+        });
         if (source != 0) action(menu, "喜欢", () -> batchSongs(0, "add", ids, revision));
         if (source >= 0) {
             action(menu, "AI 锐评", this::review);
@@ -891,7 +914,9 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         MediaController controller = player.controller();
         MediaItem live = controller == null ? null : controller.getCurrentMediaItem();
         MusicCatalog.Song song = byId.getOrDefault(current.id(), current);
-        showLocation(song, PlaybackSource.read(prefs, profile.optLong("UserID"), song, live), false);
+        // Locate in the full source list. Keep the filtered source for queue restoration.
+        PlaybackSource source = PlaybackSource.read(prefs, profile.optLong("UserID"), song, live);
+        showLocation(song, source.withoutSearch(), false);
     }
 
     private PlaybackSource viewSource() {
@@ -913,6 +938,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         int destination = source.kind() == PlaybackSource.Kind.FAVORITES ? R.id.nav_favorites : R.id.nav_library;
         if (tab != destination) navigation.setSelectedItemId(destination);
         boolean samePlaylist = playlist != null && playlist.id() == source.playlistId();
+        boolean searchChanged = !query.equals(source.query());
         query = source.query();
         if (destination == R.id.nav_library) {
             folder = source.kind() == PlaybackSource.Kind.FOLDER ? source.name() : null;
@@ -942,7 +968,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
             fetchPlaylist();
         } else if (destination == R.id.nav_favorites && !favoritesError.isEmpty() && !favoritesLoading) {
             fetchFavorites();
-        } else renderLibrary(false);
+        } else renderLibrary(searchChanged);
     }
 
     @Override public void more(View anchor, LibraryScreen.Row row) {
@@ -953,6 +979,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         MusicCatalog.Song song = row.song();
         PopupMenu menu = new PopupMenu(this, anchor);
         action(menu, "选择歌曲", () -> select(row));
+        action(menu, "下载歌曲", () -> downloads.single(song, preferredQuality()));
         action(menu, liked.containsKey(song.id()) ? "取消喜欢" : "喜欢", () -> toggleFavorite(song));
         action(menu, "加入歌单", () -> extras.addToPlaylist(song));
         action(menu, "歌曲信息", () -> extras.songInfo(song));
@@ -1120,7 +1147,9 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
             if (open) {
                 library.hideKeyboard();
                 ui.enter(playback.view, 0, 20);
+                playback.centerLyric();
             } else {
+                playback.stopLyricMotion();
                 NativeViews.resetMotion(playback.view);
                 ui.enter(home, 0, -8);
             }
@@ -1128,16 +1157,56 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         if (open) fetchLyrics();
     }
 
+    private record LyricResponse(PlaybackScreen.Lyrics content, String revision, JSONObject translations) { }
+
     private void fetchLyrics() {
         if (current == null || lyricsRequested) return;
         lyricsRequested = true;
         int sequence = ++lyricRequest;
         long id = current.id();
-        request(owner -> PlaybackScreen.Lyrics.parse(text(api.get(owner, "/api/lyrics/" + id), "lyrics")), content -> {
-            if (sequence == lyricRequest) playback.lyrics(content, "暂无歌词", false);
+        request(owner -> {
+            JSONObject data = api.get(owner, "/api/lyrics/" + id);
+            return new LyricResponse(PlaybackScreen.Lyrics.parse(text(data, "lyrics")),
+                    text(data, "translation_id"), data.optJSONObject("translations"));
+        }, content -> {
+            if (sequence != lyricRequest) return;
+            playback.lyrics(content.content(), "暂无歌词", false);
+            translationId = content.revision();
+            translatedRows = content.translations();
+            translating = translationFailed = false;
+            if (!translationId.isEmpty() && !content.content().lines().isEmpty()) updateTranslation();
         }, message -> {
             if (sequence == lyricRequest) playback.lyrics(PlaybackScreen.Lyrics.EMPTY, message, true);
         });
+    }
+
+    @Override public void toggleTranslation() {
+        prefs.edit().putBoolean("translateLyrics", !prefs.getBoolean("translateLyrics", false)).apply();
+        translationFailed = false;
+        updateTranslation();
+    }
+
+    private void updateTranslation() {
+        boolean enabled = prefs.getBoolean("translateLyrics", false);
+        if (enabled && translatedRows == null && !translating && !translationFailed && current != null) {
+            translating = true;
+            int sequence = lyricRequest;
+            long id = current.id();
+            String revision = translationId;
+            request(owner -> api.translateLyrics(owner, id, revision), result -> {
+                if (sequence != lyricRequest) return;
+                translating = false;
+                if (revision.equals(text(result, "translation_id"))) translatedRows = result.optJSONObject("translations");
+                translationFailed = translatedRows == null;
+                updateTranslation();
+            }, message -> {
+                if (sequence != lyricRequest) return;
+                translating = false;
+                translationFailed = true;
+                updateTranslation();
+            });
+        }
+        playback.translation(enabled, translating, translationFailed, translatedRows);
     }
 
     @Override public void retryLyrics() {
@@ -1263,8 +1332,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         });
         String currentQuality = player.quality();
         String downloadQuality = currentQuality.isEmpty() ? preferredQuality() : currentQuality;
-        action(menu, "下载歌曲", () -> saveFile(owner -> api.downloadSong(owner, song.id(), downloadQuality),
-                song.title(), true, Long.MAX_VALUE));
+        action(menu, "下载歌曲", () -> downloads.single(song, downloadQuality));
         action(menu, "歌曲信息", () -> extras.songInfo(song));
         if (isAdmin()) action(menu, "自定义封面和歌词", () -> extras.customAssets(song));
         menu.show();
@@ -1377,13 +1445,13 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         player.command(PlaybackService.SET_QUALITY, arguments, result -> { });
     }
 
-    void saveFile(Work<Response> download, String name, boolean audio, long limit) {
+    void saveAttachment(Work<Response> download, String name, long limit) {
         MusicCloudApi.Account owner = account;
         if (owner == null) return;
         notify("正在下载…");
         workers.execute(() -> {
             try {
-                var file = NativeFiles.stage(download.run(owner), getCacheDir(), name, audio, limit);
+                var file = NativeFiles.stageAttachment(download.run(owner), getCacheDir(), name, limit);
                 main.post(() -> {
                     if (isDestroyed() || account != owner || owner != api.activeAccount()) { file.file().delete(); return; }
                     try {
@@ -1508,6 +1576,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         player.close();
         PlaybackService.stopForAppExit(this);
         updates.cancelDownload();
+        SongDownloadService.pause(this);
         finishAndRemoveTask();
     }
 
@@ -1516,6 +1585,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
     private void endSession(String message) {
         stopRhythm();
         coverSettings.accountEnded();
+        downloads.close();
         savingVisualizer = false;
         account = null;
         profile = null;

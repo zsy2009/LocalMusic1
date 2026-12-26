@@ -14,11 +14,6 @@ body {
 }
 
 /* 鈹€鈹€ Login Panel 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€ */
-:where(:root:not(.android-login)) #login-panel { display: flex; align-items: center; justify-content: center; width: 100%; height: 100vh; }
-:where(:root:not(.android-login)) .login-card { background: rgba(26,26,26,0.8); backdrop-filter: blur(15px); border: 1px solid rgba(255,255,255,0.05); border-radius: 16px; padding: 48px 40px; width: 380px; display: flex; flex-direction: column; gap: 18px; box-shadow: 0 8px 32px rgba(0,0,0,.5); }
-:where(:root:not(.android-login)) .login-card h1 { text-align: center; font-size: 28px; margin-bottom: 10px; color: #fff; }
-:where(:root:not(.android-login)) .login-card input { width: 100%; padding: 12px 16px; border-radius: 10px; border: 1px solid #333; background: rgba(0,0,0,0.5); color: #e0e0e0; font-size: 15px; outline: none; transition: border .2s; }
-:where(:root:not(.android-login)) .login-card input:focus { border-color: #1ed760; box-shadow: 0 0 8px rgba(30,215,96,0.2); }
 .btn-primary { padding: 12px; border-radius: 10px; border: none; background: #1ed760; color: #000; font-size: 16px; font-weight: 600; cursor: pointer; transition: all .2s; }
 .btn-primary:hover { background: #1fdf64; box-shadow: 0 4px 15px rgba(30,215,96,0.3); }
 .btn-primary:active { transform: none; }
@@ -126,10 +121,23 @@ body {
 #right-panel { width: 400px; min-width: 300px; flex-shrink: 0; overflow-x: hidden; display: flex; flex-direction: column; }
 #lyrics-container { flex: 1; overflow-y: auto; padding: 24px 16px; padding-bottom: 120px !important; contain: layout paint; }
 #lyrics-container::-webkit-scrollbar { display: none; }
+.lyric-translation-toggle {
+    flex: none; align-self: center; margin-top: 12px; padding: 7px 16px;
+    background: transparent; color: #ccc; border: 1px solid #ffffff45;
+    border-radius: 20px; cursor: pointer; font-size: 13px;
+}
+.lyric-translation-toggle[aria-pressed="true"] { color: #1ed760; border-color: currentColor; }
+li[data-translation]::after {
+    content: attr(data-translation); display: block; margin-top: 4px;
+    font-size: .88em; line-height: 1.45; font-weight: 400; opacity: .9;
+}
 #lyrics-list { list-style: none; display: flex; flex-direction: column; gap: 8px; }
 #lyrics-list li { padding: 8px 12px; border-radius: 8px; color: rgba(255,255,255,0.3); font-size: 15px; transition: color 0.18s ease, opacity 0.18s ease, transform 0.18s ease; cursor: pointer; line-height: 1.5; transform-origin: left center;}
 #lyrics-list li:hover { color: #1ed760 !important; transform: none; opacity: 1 !important; }
 #lyrics-list li.active-lyric { color: #fff; font-weight: bold; transform: scale(1.08); text-shadow: 0 2px 8px rgba(255,255,255,.18); }
+@media (prefers-reduced-motion: reduce) {
+    #lyrics-list li, #lyrics-list li.active-lyric { transition: none; transform: none; }
+}
 
 /* 鈹€鈹€ 鏍稿績閲嶆瀯锛歅layer Bar 鍏ㄥ眬闃叉尋鍘嬫帶鍒舵爮 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€ */
 #player-bar {
@@ -295,7 +303,7 @@ html:not(.android-app) #profile-modal .modal-card {
      * 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€ */
 
     /* 1. 褰诲簳鍐荤粨鏍瑰鍣?(淇锛氫粎鍦ㄩ潪闅愯棌鐘舵€佷笅寮哄埗 Flex锛岄槻姝㈢洊浣忕櫥褰曠晫闈? */
-    #player-panel:not([style*="display: none"]) {
+    #player-panel:not([hidden]) {
         position: fixed !important;
         top: 0 !important;
         left: 0 !important;
@@ -311,20 +319,6 @@ html:not(.android-app) #profile-modal .modal-card {
     #right-panel, #panel-resizer { display: none !important; }
     .hide-on-mobile { display: none !important; }
     .hide-on-pc { display: flex !important; }
-
-    :where(:root:not(.android-login)) #login-panel {
-        min-height: 100dvh !important;
-        height: auto !important;
-        padding: calc(16px + env(safe-area-inset-top, 0px)) 16px calc(16px + env(safe-area-inset-bottom, 0px)) !important;
-        overflow-y: auto !important;
-    }
-    :where(:root:not(.android-login)) .login-card {
-        width: min(380px, 100%) !important;
-        padding: 36px 24px !important;
-    }
-    :where(:root:not(.android-login)) .login-card :is(input, button, select) {
-        min-height: 44px;
-    }
 
     /* 1. 涓棿鍐呭鍖猴細浣滀负鐩稿瀹氫綅鍩哄噯锛屽叾鑷韩灏哄宸茶澶栧眰 Flex 瀹岀編鍗″湪椤堕儴鍜屽簳閮ㄤ箣闂?*/
     #main-content {
@@ -517,6 +511,7 @@ html:not(.android-app) #profile-modal .modal-card {
 
     /* 鏁村悎骞舵浛鎹㈠師鏈夌殑 #mobile-lyrics-container 鏍峰紡 */
     #mobile-lyrics-container {
+        position: relative;
         flex: 1 1 auto !important;
         height: 0 !important; /* 寮哄埗瑙﹀彂 flex 瀹瑰櫒鍐呴儴姝ｇ‘璁＄畻楂樺害鐨勫叧閿?*/
         width: 100% !important;
@@ -542,6 +537,9 @@ html:not(.android-app) #profile-modal .modal-card {
         transform: none !important;
         text-shadow: none !important;
     }
+    @media (prefers-reduced-motion: no-preference) {
+        #mobile-lyrics-list li[data-time] { transition: color 180ms ease-out !important; }
+    }
 
     #mobile-lyrics-list {
         gap: 2px !important;
@@ -558,7 +556,7 @@ html:not(.android-app) #profile-modal .modal-card {
      * 鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺?*/
 
     /* 1. 纭繚鏈€澶栧眰瀹瑰櫒鎴愪负鍏ㄥ睆 Flex 瀹瑰櫒 */
-    #player-panel:not([style*="display: none"]) {
+    #player-panel:not([hidden]) {
         display: flex !important;
         flex-direction: column !important;
         height: 100dvh !important;
@@ -686,7 +684,7 @@ html:not(.android-app) #profile-modal .modal-card {
      * 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€ */
 
     /* 3. 澶栧眰瀹瑰櫒鎺ョ锛氬叏灞€ Flex Column锛屾棤瑙?JS 鐨?inline display 骞叉壈 */
-    #player-panel:not([style*="display: none"]) {
+    #player-panel:not([hidden]) {
         display: flex !important;
         flex-direction: column !important;
         height: 100vh !important;
@@ -790,12 +788,6 @@ html:not(.android-app) #profile-modal .modal-card {
 .lang-select-wrap select option {
     color: #111;
     background: #fff;
-}
-
-:where(:root:not(.android-login)) .login-lang-select-wrap {
-    align-self: center;
-    margin: 2px 0 10px;
-    background: rgba(255,255,255,0.1);
 }
 
 @media (max-width: 768px) {

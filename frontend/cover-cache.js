@@ -101,6 +101,7 @@ const coverCache = (() => {
             const response = await fetch(key, { cache: 'no-store', mode: 'same-origin', signal: controller.signal });
             if (!response.ok || !/^image\//i.test(response.headers.get('Content-Type') || '')) {
                 response.body?.cancel().catch(() => {});
+                if (!response.redirected && (response.status === 404 || response.status === 410)) return null;
                 throw new Error('Cover unavailable');
             }
             const blob = await response.blob();
@@ -159,11 +160,15 @@ const coverCache = (() => {
         }
     }
 
-    async function planCovers(songs, entries) {
+    async function planCovers(songs, entries, batch) {
         const sizes = new Map();
+        const downloadId = batch?.downloadId ?? batch?.id;
         for (const song of songs) {
             const key = cacheKey(song.CoverPath);
-            if (key && !sizes.has(key)) sizes.set(key, song.CoverSize || entries.get(key)?.size || 0);
+            if (!key || sizes.has(key)) continue;
+            const entry = entries.get(key);
+            if (downloadId && entry?.missingBy === downloadId && !song.CoverSize) continue;
+            sizes.set(key, song.CoverSize || entry?.size || 0);
         }
         const groups = new Map();
         for (const key of sizes.keys()) {
@@ -305,6 +310,7 @@ const coverCache = (() => {
         const downloadId = batch?.downloadId ?? batch?.id;
         for (const key of batch?.urls || []) {
             const entry = entries.get(key);
+            if (entry?.missingBy === downloadId) continue;
             if (entry?.size && (!batch.force || entry.savedBy === downloadId)) saved++;
             else if (batch.finished || entry?.failedBy === downloadId) failed.push(key);
             else pending.push(key);
@@ -330,20 +336,27 @@ const coverCache = (() => {
         let operation = '';
         let notice = 'coverCacheChecking';
         let activeDownload;
-        let estimate;
+        let previewEstimate;
         let catalogRevision = 0;
         let stats;
+
+        function batchEstimate() {
+            const { total = 0, planned = 0, plannedBytes = null } = stats || {};
+            return {
+                count: total,
+                bytes: planned && plannedBytes !== null ? Math.round(plannedBytes * total / planned) : null,
+            };
+        }
 
         function setStats(batch, entries) {
             const { saved, failed, pending } = batchProgress(batch, entries);
             const bytes = [...entries.values()].reduce((total, entry) => total + (entry.size || 0), 0);
+            if (!batch && stats?.hasBatch) previewEstimate ??= batchEstimate();
             stats = {
-                total: batch?.urls.length || 0, saved, bytes, pending: pending.length, failed: failed.length,
+                total: saved + pending.length + failed.length, saved, bytes, pending: pending.length, failed: failed.length,
                 hasBatch: Boolean(batch), paused: batch?.paused,
+                planned: batch?.urls.length || 0, plannedBytes: batch?.estimate ?? null,
             };
-            if (!estimate && typeof batch?.estimate === 'number') {
-                estimate = { count: stats.total, bytes: batch.estimate };
-            }
             return pending;
         }
 
@@ -379,8 +392,9 @@ const coverCache = (() => {
             if (status.textContent !== message) status.textContent = message;
             counts.textContent = translate('coverCacheCounts', { saved, total, size: formatSize(bytes) });
             counts.hidden = !hasBatch;
-            estimateLabel.hidden = !estimate?.count;
-            if (estimate?.count) {
+            const estimate = previewEstimate ?? batchEstimate();
+            estimateLabel.hidden = !estimate.count;
+            if (estimate.count) {
                 estimateLabel.textContent = translate(estimate.bytes === null ? 'coverCacheEstimateUnknown' : 'coverCacheEstimate', {
                     count: estimate.count,
                     size: estimate.bytes === null ? '' : formatSize(estimate.bytes),
@@ -411,19 +425,15 @@ const coverCache = (() => {
             renderSettings();
         }
 
-        async function getPlan(entries) {
+        async function getPlan(entries, batch) {
             const catalog = await fetchCatalog();
-            return planCovers(catalog, entries);
-        }
-
-        function showEstimate(plan) {
-            estimate = { count: plan.urls.length, bytes: plan.estimate };
+            return planCovers(catalog, entries, batch);
         }
 
         async function download(action) {
             if (operation || !storageReady) return;
             const newBatch = action === 'start' || action === 'refresh';
-            if (newBatch) catalogRevision++;
+            catalogRevision++;
             operation = 'download';
             notice = 'coverCachePreparing';
             const changed = new Set();
@@ -439,7 +449,6 @@ const coverCache = (() => {
                         notice = 'coverCacheLibraryFailed';
                         return;
                     }
-                    showEstimate(plan);
                 }
                 const run = newId();
                 const batch = newBatch
@@ -459,6 +468,7 @@ const coverCache = (() => {
                     }
                 })) return;
 
+                previewEstimate = undefined;
                 if (plan) applyCatalog(plan.songs);
                 const pending = setStats(batch, entries);
                 activeDownload = new AbortController();
@@ -475,19 +485,25 @@ const coverCache = (() => {
                         try {
                             const blob = await fetchCover(key, signal);
                             if (!current || signal.aborted) return;
-                            const entry = { key, size: blob.size, savedBy: batch.downloadId };
-                            const saved = await writeBatch(batch.id, (metadata, files) => {
+                            const entry = blob
+                                ? { key, size: blob.size, savedBy: batch.downloadId }
+                                : { ...previousEntry, key, missingBy: batch.downloadId };
+                            const written = await writeBatch(batch.id, (metadata, files) => {
                                 metadata.put(entry);
-                                files.put(blob, key);
+                                if (blob) files.put(blob, key);
                             });
-                            if (!saved) {
+                            if (!written) {
                                 current = false;
                                 return;
                             }
                             entries.set(key, entry);
-                            changed.add(key);
-                            stats.saved++;
-                            stats.bytes += blob.size - (previousEntry?.size || 0);
+                            if (blob) {
+                                changed.add(key);
+                                stats.saved++;
+                                stats.bytes += blob.size - (previousEntry?.size || 0);
+                            } else {
+                                stats.total--;
+                            }
                         } catch (_) {
                             if (!current || signal.aborted) return;
                             const entry = { ...previousEntry, key, failedBy: batch.downloadId };
@@ -561,6 +577,8 @@ const coverCache = (() => {
         remove.addEventListener('click', clear);
         changes?.addEventListener('message', event => {
             if (!operation) {
+                catalogRevision++;
+                previewEstimate = undefined;
                 notice = '';
                 refreshState(new Set(event.data?.changed || []));
             }
@@ -573,9 +591,9 @@ const coverCache = (() => {
                 const revision = catalogRevision;
                 try {
                     const state = await readState();
-                    const plan = await getPlan(state.entries);
+                    const plan = await getPlan(state.entries, state.batch);
                     if (revision === catalogRevision && !operation) {
-                        showEstimate(plan);
+                        previewEstimate = { count: plan.urls.length, bytes: plan.estimate };
                         renderSettings();
                     }
                 } catch (_) {

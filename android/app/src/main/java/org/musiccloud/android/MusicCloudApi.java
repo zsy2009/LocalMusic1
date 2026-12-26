@@ -169,6 +169,13 @@ final class MusicCloudApi {
         return object(request(owner, request(path).post(body(body)).build(), false));
     }
 
+    JSONObject translateLyrics(Account owner, long id, String revision) throws IOException {
+        String path = "/api/lyrics/" + id + "/translation?revision=" + Uri.encode(revision);
+        Request translation = request(path).post(body(json())).build();
+        var slowClient = client.newBuilder().readTimeout(90, TimeUnit.SECONDS).build();
+        return object(request(owner, translation, false, req -> slowClient.newCall(req).execute()));
+    }
+
     JSONObject put(Account owner, String path, JSONObject body) throws IOException {
         return object(request(owner, request(path).put(body(body)).build(), false));
     }
@@ -188,9 +195,14 @@ final class MusicCloudApi {
         return checked(authenticated(owner, request(path).get().build(), false, this::executeDownload));
     }
 
-    Response downloadSong(Account owner, long id, String quality) throws IOException {
+    Response downloadSong(Account owner, long id, String quality, java.util.function.Consumer<Call> track) throws IOException {
         Request audio = request("/api/stream/" + id + "?quality=" + Uri.encode(quality)).get().build();
-        return checked(authenticated(owner, audio, true, this::executeDownload));
+        return checked(authenticated(owner, audio, true, request -> {
+            Call call = client.newCall(request);
+            call.timeout().clearTimeout();
+            track.accept(call);
+            return call.execute();
+        }));
     }
 
     byte[] readImage(Uri uri) throws IOException {
@@ -317,6 +329,7 @@ final class MusicCloudApi {
 
     static final class Account {
         private volatile Tokens tokens;
+        volatile long userId;
         private Account(Tokens tokens) { this.tokens = tokens; }
     }
 

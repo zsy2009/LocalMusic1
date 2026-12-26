@@ -71,7 +71,7 @@ def _cache_and_return(cursor, conn, song_id: int, lyrics_text: str | None) -> st
     return lyrics_text
 
 
-def get_or_fetch_lyrics(song_id: int) -> str | None:
+def get_or_fetch_lyrics(song_id: int, *, cached_only: bool = False) -> str | None:
     """Return synced lyrics for *song_id*, fetching from NetEase on cache miss.
 
     Steps
@@ -90,10 +90,10 @@ def get_or_fetch_lyrics(song_id: int) -> str | None:
         "SELECT LyricsText FROM SongLyrics WHERE SongID = ?", (song_id,)
     )
     row = cursor.fetchone()
-    if row:
+    if row or cached_only:
         cursor.close()
         conn.close()
-        return row.LyricsText
+        return row.LyricsText if row else None
 
     # ── Step 2: fetch song metadata (Title, first Artist) ───────────
     cursor.execute("""
@@ -120,7 +120,8 @@ def get_or_fetch_lyrics(song_id: int) -> str | None:
     netease_song_id: int | None = None
 
     query = f"{title} {artist}".strip()
-    print(f"[NetEase search] s={query}")
+    # Windows can redirect stdout to a GBK log that cannot encode song names.
+    print(f"[NetEase search] local song id: {song_id}")
     for search_api in NETEASE_SEARCH_APIS:
         try:
             resp = requests.get(
@@ -142,7 +143,7 @@ def get_or_fetch_lyrics(song_id: int) -> str | None:
         except requests.exceptions.Timeout:
             print(f"[NetEase search] timeout: {search_api}")
         except Exception as exc:
-            print(f"[NetEase search] error ({search_api}): {exc}")
+            print(f"[NetEase search] error ({search_api}): {str(exc)!a}")
 
     if netease_song_id is None:
         print("[NetEase search] no matched song")
@@ -175,7 +176,7 @@ def get_or_fetch_lyrics(song_id: int) -> str | None:
     except requests.exceptions.Timeout:
         print("[NetEase lyric] timeout")
     except Exception as exc:
-        print(f"[NetEase lyric] error: {exc}")
+        print(f"[NetEase lyric] error: {str(exc)!a}")
 
     # ── Step 5: cache & return ──────────────────────────────────────
     result = _cache_and_return(cursor, conn, song_id, lyrics_text)
