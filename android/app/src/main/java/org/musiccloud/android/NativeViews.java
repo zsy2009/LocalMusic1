@@ -23,8 +23,6 @@ import android.widget.TextView;
 import androidx.core.view.ViewCompat;
 import androidx.appcompat.app.AlertDialog;
 import androidx.core.graphics.ColorUtils;
-import androidx.recyclerview.widget.LinearLayoutManager;
-import androidx.recyclerview.widget.RecyclerView;
 
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
@@ -104,16 +102,6 @@ final class NativeViews {
         view.setTranslationY(0f);
         view.setScaleX(1f);
         view.setScaleY(1f);
-    }
-
-    void scrollTo(RecyclerView list, LinearLayoutManager layout, int index, int offset) {
-        list.stopScroll();
-        View row = layout.findViewByPosition(index);
-        if (motionEnabled() && row != null && !list.hasPendingAdapterUpdates() && list.isShown()) {
-            list.smoothScrollBy(0, layout.getDecoratedTop(row) - list.getPaddingTop() - offset, easing, 220);
-        } else {
-            layout.scrollToPositionWithOffset(index, offset);
-        }
     }
 
     LinearLayout column() {

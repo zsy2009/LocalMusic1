@@ -8,6 +8,7 @@ import android.text.Editable;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.animation.PathInterpolator;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.FrameLayout;
@@ -21,6 +22,7 @@ import androidx.recyclerview.widget.DiffUtil;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.ListAdapter;
 import androidx.recyclerview.widget.RecyclerView;
+import androidx.core.view.OneShotPreDrawListener;
 import androidx.core.view.ViewCompat;
 
 import com.google.android.material.chip.Chip;
@@ -107,6 +109,8 @@ final class LibraryScreen {
     private boolean updatingControls;
     private int navigationOffset;
     private long pendingLocation;
+    private OneShotPreDrawListener pendingCenter;
+    private final PathInterpolator songEasing = new PathInterpolator(.25f, .08f, .25f, 1f);
 
     LibraryScreen(NativeViews ui, CoverImages covers, Actions actions, Runnable refresh) {
         this.ui = ui;
@@ -229,6 +233,14 @@ final class LibraryScreen {
         list.setLayoutManager(layout);
         adapter = new SongAdapter(covers, actions);
         list.setAdapter(adapter);
+        list.addOnScrollListener(new RecyclerView.OnScrollListener() {
+            @Override public void onScrollStateChanged(RecyclerView list, int state) {
+                if (state == RecyclerView.SCROLL_STATE_DRAGGING) {
+                    pendingLocation = 0;
+                    cancelPendingCenter();
+                }
+            }
+        });
         drag = new SongDragSelection(list, (ids, first, count) -> {
             actions.toggleSongs(ids);
             adapter.notifyItemRangeChanged(first, count, SongAdapter.SELECTION);
@@ -271,7 +283,11 @@ final class LibraryScreen {
             long target = pendingLocation;
             if (rows.stream().noneMatch(row -> row.song != null && row.song.id() == target)) pendingLocation = 0;
         }
-        if (replace) adapter.submitList(null);
+        if (replace) {
+            cancelPendingCenter();
+            list.stopScroll();
+            adapter.submitList(null);
+        }
         adapter.submitList(rows, () -> {
             if (!selecting && pendingLocation > 0 && scrollTo(pendingLocation)) pendingLocation = 0;
             else if (replace) layout.scrollToPositionWithOffset(0, 0);
@@ -355,14 +371,51 @@ final class LibraryScreen {
     }
 
     void reveal(long id) {
+        cancelPendingCenter();
         pendingLocation = id;
+    }
+
+    private void cancelPendingCenter() {
+        if (pendingCenter != null) pendingCenter.removeListener();
+        pendingCenter = null;
     }
 
     private boolean scrollTo(long id) {
         int index = adapter.songPosition(id);
         if (index == RecyclerView.NO_POSITION) return false;
+        if (list.getScrollState() == RecyclerView.SCROLL_STATE_DRAGGING) return true;
+        list.stopScroll();
         int margin = index == 0 ? 0 : Math.max(0, (list.getHeight() - ui.dp(68)) / 2);
-        ui.scrollTo(list, layout, index, margin);
+        if (!ui.motionEnabled() || !list.isShown() || list.getHeight() == 0) {
+            layout.scrollToPositionWithOffset(index, margin);
+            return true;
+        }
+
+        // A distant shuffle target only needs the last part of the approach animated.
+        if (layout.findViewByPosition(index) == null) {
+            int direction = index < layout.findFirstVisibleItemPosition() ? -1 : 1;
+            int travel = Math.min(list.getHeight() / 4, ui.dp(156));
+            layout.scrollToPositionWithOffset(index, margin + direction * travel);
+            ui.enter(list, 0, direction * 10);
+        }
+
+        // ListAdapter commits before RecyclerView lays out the new playing highlight.
+        // Measure on the next draw, including any in-flight movement from a previous skip.
+        pendingCenter = OneShotPreDrawListener.add(list, () -> {
+            pendingCenter = null;
+            if (selecting || !list.isShown() || adapter.songPosition(id) != index) return;
+            View row = layout.findViewByPosition(index);
+            if (row == null || !ui.motionEnabled()) {
+                layout.scrollToPositionWithOffset(index, margin);
+                return;
+            }
+            int delta = layout.getDecoratedTop(row) + layout.getDecoratedMeasuredHeight(row) / 2
+                    - list.getHeight() / 2;
+            if (Math.abs(delta) < 2 || !list.canScrollVertically(Integer.signum(delta))) return;
+            int millis = 270 + Math.min(120, 180 * Math.abs(delta) / Math.max(1, list.getHeight()));
+            list.smoothScrollBy(0, delta, songEasing, millis);
+        });
+        list.invalidate();
         return true;
     }
 

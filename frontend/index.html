@@ -890,9 +890,9 @@
             var chromium = /\bChrome\/(\d+)\b/.exec(navigator.userAgent);
             var android = document.documentElement.classList.contains('android-app');
             var legacy = document.documentElement.classList.contains('android-login') && chromium && Number(chromium[1]) < 93;
-            var scripts = legacy ? ['webview-compat.js?v=lyric-motion-1'] : [
+            var scripts = legacy ? ['webview-compat.js?v=playlist-motion-1'] : [
                 'android-theme.js?v=1', 'native-playback.js?v=1', 'cover-cache.js?v=3',
-                'app.js?v=lyric-motion-1', 'android-admin.js?v=session-ui-1', 'android-ui.js?v=lyric-motion-1'
+                'app.js?v=playlist-motion-1', 'android-admin.js?v=session-ui-1', 'android-ui.js?v=lyric-motion-1'
             ];
             var scriptIndex = 0;
 

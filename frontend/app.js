@@ -195,7 +195,7 @@ let activeLyricEl = null;
 let activeMobileLyricEl = null;
 let lyricScrollFrame = 0;
 let lyricEntrance = null;
-const reducedLyricMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+const reducedMotionPreference = window.matchMedia("(prefers-reduced-motion: reduce)");
 
 // Playback Modes: 0=List Loop, 1=Single Loop, 2=Shuffle
 const MODES = [
@@ -2211,8 +2211,24 @@ function getSongListScroller() {
     return centerList;
 }
 
+function playbackMotionEnabled() {
+    return !reducedMotionPreference.matches && (!isAndroidApp || document.documentElement.classList.contains("mc-motion-enabled"));
+}
+
+let songScrollFrame = 0;
+function cancelSongScroll() {
+    if (songScrollFrame) cancelAnimationFrame(songScrollFrame);
+    songScrollFrame = 0;
+}
+
+const songPanel = document.getElementById("center-panel");
+for (const event of ["wheel", "touchstart", "pointerdown", "keydown"]) {
+    songPanel.addEventListener(event, cancelSongScroll, { passive: true, capture: true });
+}
+
 function scrollSongRowIntoComfortView(row, { smooth = true } = {}) {
     if (!row?.isConnected) return;
+    cancelSongScroll();
 
     const scroller = getSongListScroller();
     const viewportHeight = scroller.clientHeight;
@@ -2228,15 +2244,31 @@ function scrollSongRowIntoComfortView(row, { smooth = true } = {}) {
         Math.max(0, currentTop + rowCenter - viewportHeight / 2)
     );
 
-    const nearby = Math.abs(targetTop - currentTop) <= viewportHeight;
-    const animated = smooth && (!isAndroidApp || (nearby && document.documentElement.classList.contains('mc-motion-enabled')));
-    scroller.scrollTo({
-        top: targetTop,
-        behavior: animated ? "smooth" : "instant",
-    });
+    let distance = targetTop - currentTop;
+    if (!smooth || !playbackMotionEnabled() || Math.abs(distance) < 2) {
+        scroller.scrollTop = targetTop;
+        return;
+    }
+    // Limit the distance travelled when shuffling across a large library.
+    if (Math.abs(distance) > viewportHeight) {
+        distance = Math.sign(distance) * Math.min(156, viewportHeight / 4);
+        scroller.scrollTop = targetTop - distance;
+    }
+    const duration = 270 + Math.min(120, 180 * Math.abs(distance) / viewportHeight);
+    const started = performance.now();
+    function step(now) {
+        songScrollFrame = 0;
+        if (!row.isConnected || !row.classList.contains("playing")) return;
+        const progress = playbackMotionEnabled() ? Math.max(0, Math.min(1, (now - started) / duration)) : 1;
+        const eased = progress * progress * (3 - 2 * progress);
+        scroller.scrollTop = targetTop - distance * (1 - eased);
+        if (progress < 1) songScrollFrame = requestAnimationFrame(step);
+    }
+    songScrollFrame = requestAnimationFrame(step);
 }
 
 function updatePlayingRowHighlight(songId, { scroll = false, smooth = true } = {}) {
+    cancelSongScroll();
     document.querySelectorAll(".song-item.playing").forEach(el => el.classList.remove("playing"));
     if (!songId) return null;
 
@@ -2244,7 +2276,7 @@ function updatePlayingRowHighlight(songId, { scroll = false, smooth = true } = {
     if (activeRow) {
         activeRow.classList.add("playing");
         if (scroll) {
-            requestAnimationFrame(() => scrollSongRowIntoComfortView(activeRow, { smooth }));
+            songScrollFrame = requestAnimationFrame(() => scrollSongRowIntoComfortView(activeRow, { smooth }));
         }
     }
     return activeRow;
@@ -5513,7 +5545,7 @@ async function loadLyrics(songId) {
         // the offset parent of every line while the entrance is running.
         const viewport = isAndroidApp || window.innerWidth <= 768
             ? document.getElementById("mobile-lyrics-container") : lyricsContainer;
-        if (lyricMotionEnabled() && viewport?.animate && viewport.clientHeight) {
+        if (playbackMotionEnabled() && viewport?.animate && viewport.clientHeight) {
             lyricEntrance = viewport.animate([
                 { opacity: .65, transform: "translateY(8px)" },
                 { opacity: 1, transform: "translateY(0)" },
@@ -5580,10 +5612,6 @@ lyricsUL.addEventListener("click", (e) => {
     if (li) seekToLyricFromElement(li);
 });
 
-function lyricMotionEnabled() {
-    return !reducedLyricMotion.matches && (!isAndroidApp || document.documentElement.classList.contains("mc-motion-enabled"));
-}
-
 function cancelLyricScroll() {
     if (lyricScrollFrame) cancelAnimationFrame(lyricScrollFrame);
     lyricScrollFrame = 0;
@@ -5596,7 +5624,7 @@ function scrollLyricsTo(container, top, animate = true) {
     const start = container.scrollTop;
     const target = Math.max(0, Math.min(top, container.scrollHeight - height));
     const distance = target - start;
-    if (!animate || !lyricMotionEnabled() || Math.abs(distance) > height || Math.abs(distance) < 2) {
+    if (!animate || !playbackMotionEnabled() || Math.abs(distance) > height || Math.abs(distance) < 2) {
         container.scrollTop = target;
         return;
     }
@@ -5637,7 +5665,7 @@ if (!isAndroidApp) {
         container?.addEventListener("touchstart", cancelLyricScroll, { passive: true });
     }
     window.addEventListener("resize", () => positionCurrentLyric(false));
-    reducedLyricMotion.addEventListener?.("change", () => {
+    reducedMotionPreference.addEventListener?.("change", () => {
         lyricEntrance?.cancel();
         positionCurrentLyric(false);
     });
