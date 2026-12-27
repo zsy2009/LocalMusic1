@@ -203,6 +203,63 @@ public class PlaybackSourceTest {
         }
     }
 
+    @Test @SuppressWarnings("unchecked")
+    public void recreationKeepsAccountTabWithLiveOrPausedPlayback() throws Exception {
+        // Supply playback state directly instead of binding Media3 to a simulated service.
+        var app = RuntimeEnvironment.getApplication();
+        org.robolectric.Shadows.shadowOf(app).declareComponentUnbindable(
+                new android.content.ComponentName(app, PlaybackService.class));
+        var update = UpdateDownloadService.class.getDeclaredField("progress");
+        update.setAccessible(true);
+        update.set(null, new UpdateDownloadService.Progress(null, 0));
+        try (var host = Robolectric.buildActivity(MainActivity.class).setup()) {
+            var showHome = MainActivity.class.getDeclaredMethod("showHome");
+            showHome.setAccessible(true);
+            var profile = MusicCloudApi.json("UserID", 5, "LastSongID", 2);
+            MainActivity before = host.get();
+            before.profile = profile;
+            showHome.invoke(before);
+            ((BottomNavigationView) get(before, "navigation")).setSelectedItemId(R.id.nav_account);
+            var settings = (AccountScreen) get(before, "settings");
+            layout(settings.view, before.ui.dp(320), before.ui.dp(400));
+            settings.view.scrollTo(0, 240);
+            assertEquals(240, settings.view.getScrollY());
+            before.prefs.edit().putString("theme", "#8457a8").apply();
+            host.recreate();
+            MainActivity main = host.get();
+            assertEquals(R.id.nav_account, get(main, "tab"));
+            main.profile = profile;
+            showHome.invoke(main);
+            var restored = (AccountScreen) get(main, "settings");
+            layout(restored.view, main.ui.dp(320), main.ui.dp(400));
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertEquals(240, restored.view.getScrollY());
+            var navigation = (BottomNavigationView) get(main, "navigation");
+            var byId = (Map<Long, MusicCatalog.Song>) get(main, "byId");
+            for (int i = 1; i <= 3; i++) byId.put((long)i, song(i));
+            set(main, "songs", List.of(song(3), song(2), song(1)));
+            var favorite = new PlaybackSource(Kind.FAVORITES, 0, "", "");
+            main.restorePlayback(song(2).mediaItem("original", favorite.metadata(5)));
+            assertEquals(R.id.nav_account, navigation.getSelectedItemId());
+            assertNull(get(main, "location"));
+            assertNull(get(main, "pending"));
+
+            var source = new PlaybackSource(Kind.FOLDER, 0, "Folder", "track");
+            PlaybackSource.remember(main.prefs, song(2).mediaItem("original", source.metadata(5)));
+            main.restorePlayback(null);
+            assertEquals(R.id.nav_account, navigation.getSelectedItemId());
+            assertNull(get(main, "location"));
+            Object selection = get(main, "pending");
+            assertNotNull(selection);
+            assertEquals(false, get(selection, "play"));
+            assertEquals(source, get(selection, "source"));
+            assertEquals(1, get(selection, "index"));
+            assertEquals(List.of(song(1), song(2), song(3)), get(selection, "queue"));
+        } finally {
+            update.set(null, null);
+        }
+    }
+
     private static void layout(View view, int width, int height) {
         view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY));
