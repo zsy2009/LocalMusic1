@@ -12,6 +12,7 @@ from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 
 from .connections import Connections
 from .protocol import Failure, receive, reject, send
+from .rooms import Denied, Hub
 
 log = logging.getLogger(__name__)
 
@@ -53,6 +54,10 @@ class Together:
         self.load_auth_user = load_auth_user
         self.decode_token = decode_token
         self.connections = Connections()
+        self.enabled = os.getenv("MUSICCLOUD_TOGETHER", "1").lower() not in {"0", "off", "false"}
+        self.hub = Hub(self._emit)
+        self.outputs = {}
+        self.timer = None
         self.limits = Limits()
         origins = os.getenv("MUSICCLOUD_TOGETHER_ORIGINS", "https://music.yuzusoft.cn")
         self.origins = {value.strip() for value in origins.split(",") if value.strip()}
@@ -67,7 +72,10 @@ class Together:
                 if self.fetch_active_ban(cursor, "ip", ip, "stream"):
                     raise Failure("FORBIDDEN", 4403)
                 if username is not None:
-                    return self.load_auth_user(cursor, username, "stream")["UserID"]
+                    user = self.load_auth_user(cursor, username, "stream")
+                    cursor.execute("SELECT Nickname, AvatarUrl FROM Users WHERE UserID = ?", (user["UserID"],))
+                    nickname, avatar = cursor.fetchone()
+                    return user["UserID"], (str(nickname or user["Username"])[:60], str(avatar or "")[:300])
 
     async def _authorize(self, ip: str, username: str | None = None):
         try:
@@ -87,7 +95,7 @@ class Together:
 
     async def endpoint(self, socket: WebSocket):
         origins = socket.headers.getlist("origin")
-        if (not socket.client or not socket.client.host or socket.scope["query_string"]
+        if (not self.enabled or not socket.client or not socket.client.host or socket.scope["query_string"]
                 or (origins and (len(origins) != 1 or origins[0] not in self.origins))):
             await socket.close(code=1008)
             return
@@ -120,7 +128,7 @@ class Together:
         try:
             async with asyncio.timeout(self.limits.auth_timeout):
                 username, expires = credentials(await receive(socket), self.decode_token)
-                user_id = await self._authorize(ip, username)
+                user_id, profile = await self._authorize(ip, username)
         except TimeoutError:
             raise Failure("AUTH_TIMEOUT", 4408) from None
         if expires <= time.time():
@@ -129,9 +137,53 @@ class Together:
         with self.connections.register(user_id, socket) as connection:
             await send(socket, "AUTH_SUCCESS", user_id=user_id, connection_id=connection.id,
                        heartbeat_timeout_ms=int(self.limits.heartbeat_timeout * 1000))
-            await self._listen(socket, ip, username, user_id, expires)
+            output = asyncio.Queue(maxsize=24)
+            self.outputs[connection.id] = output
+            writer = asyncio.create_task(self._write(socket, output))
+            reader = asyncio.create_task(self._listen(connection, ip, username, profile, expires))
+            try:
+                done, _ = await asyncio.wait((reader, writer), return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    task.result()
+            finally:
+                self.hub.detach(connection.id)
+                self.outputs.pop(connection.id, None)
+                for task in (reader, writer):
+                    task.cancel()
+                await asyncio.gather(reader, writer, return_exceptions=True)
 
-    async def _listen(self, socket: WebSocket, ip: str, username: str, user_id: int, expires: int):
+    def _emit(self, device, kind, **fields):
+        queue = self.outputs.get(device)
+        if queue is None:
+            return
+        if queue.full():
+            # A slow peer must not hold up the rest of the room.
+            while not queue.empty():
+                queue.get_nowait()
+            queue.put_nowait(("OVERLOADED", {}))
+            return
+        queue.put_nowait((kind, fields))
+
+    async def _write(self, socket, output):
+        while True:
+            kind, fields = await output.get()
+            if kind == "OVERLOADED":
+                raise Failure("SLOW_CLIENT", 1013)
+            await send(socket, kind, **fields)
+
+    def _tick(self):
+        self.timer = None
+        try:
+            self.hub.sweep()
+        finally:
+            self._schedule()
+
+    def _schedule(self):
+        if self.hub.rooms and (not self.timer or self.timer.cancelled()):
+            self.timer = asyncio.get_running_loop().call_later(0.25, self._tick)
+
+    async def _listen(self, connection, ip, username, profile, expires):
+        socket, user_id, device = connection.socket, connection.user_id, connection.id
         # One reader and a deadline for the next event. No detached heartbeat tasks.
         clock = asyncio.get_running_loop().time
         window = clock()
@@ -146,7 +198,7 @@ class Together:
             if now >= heartbeat:
                 raise Failure("HEARTBEAT_TIMEOUT", 4408)
             if now >= recheck:
-                if await self._authorize(ip, username) != user_id:
+                if (await self._authorize(ip, username))[0] != user_id:
                     raise Failure("FORBIDDEN", 4403)
                 recheck = clock() + self.limits.recheck_interval
                 continue
@@ -161,7 +213,17 @@ class Together:
             received += 1
             if received > self.limits.messages_per_second:
                 raise Failure("RATE_LIMITED", 4429)
-            if message != {"type": "PING"}:
+            if message["type"] == "PING":
+                stamp = message.get("client_ms")
+                if stamp is not None and (type(stamp) is not int or not 0 <= stamp < 2**53):
+                    raise Failure("INVALID_MESSAGE", 4400)
+                heartbeat = now + self.limits.heartbeat_timeout
+                self._emit(device, "PONG", client_ms=stamp)
+            elif message["type"] == "AUTH":
                 raise Failure("INVALID_MESSAGE", 4400)
-            heartbeat = now + self.limits.heartbeat_timeout
-            await send(socket, "PONG")
+            else:
+                try:
+                    self.hub.command(device, user_id, profile, message)
+                    self._schedule()
+                except Denied as exc:
+                    self._emit(device, "REJECT", code=str(exc))

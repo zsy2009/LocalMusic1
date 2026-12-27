@@ -73,6 +73,8 @@ class Cursor:
     def execute(self, sql, args):
         if "FROM Users WHERE Username = ?" in sql:
             self.row = self.db.users.get(args[0])
+        elif "SELECT Nickname, AvatarUrl" in sql:
+            self.row = ("Test", "")
         elif "FROM AbuseBans" in sql:
             kind, value, scope, _ = args
             self.row = None
