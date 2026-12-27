@@ -129,6 +129,8 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
     private boolean connecting;
     private boolean libraryLoaded;
     private boolean restoreAttempted;
+    private boolean preservePage;
+    private int accountScrollY;
     private Location location;
     private boolean returnToSource;
     private boolean songsLoading;
@@ -172,6 +174,8 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         api.watchAccount(accountChanged);
         network = new NetworkChanges(this, main, this::networkAvailable);
         if (state != null) {
+            preservePage = state.containsKey("tab");
+            accountScrollY = state.getInt("accountScrollY");
             tab = state.getInt("tab", tab);
             group = LibraryScreen.Group.values()[state.getInt("group")];
             query = state.getString("query", "");
@@ -223,6 +227,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         super.onSaveInstanceState(state);
         updates.saveState(state);
         state.putInt("tab", tab);
+        state.putInt("accountScrollY", settings == null ? accountScrollY : settings.view.getScrollY());
         state.putInt("group", group.ordinal());
         state.putString("query", query);
         state.putString("folder", folder);
@@ -464,6 +469,10 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         });
         navigation.setOnItemReselectedListener(item -> { if (item.getItemId() == R.id.nav_library) back(); });
         selectTab(tab);
+        if (tab == R.id.nav_account && accountScrollY > 0) {
+            var accountView = settings.view;
+            accountView.post(() -> accountView.scrollTo(0, accountScrollY));
+        }
         syncVisualizerViews();
         fetchSongs();
         fetchFavorites();
@@ -475,6 +484,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
     private void selectTab(int selected) {
         boolean changed = selected != tab;
         if (changed) {
+            preservePage = true;
             location = null;
             clearSelection();
             cancelSearchDelay();
@@ -534,7 +544,8 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
             for (MusicCatalog.Song song : result) liked.put(song.id(), song);
             renderLibrary(false);
             updateControls();
-        }, message -> { favoritesLoading = false; favoritesError = message; renderLibrary(false); });
+            maybeRestore();
+        }, message -> { favoritesLoading = false; favoritesError = message; renderLibrary(false); maybeRestore(); });
     }
 
     private void fetchPlaylists() {
@@ -1001,11 +1012,15 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
     }
 
     private void playSelection(List<MusicCatalog.Song> queue, long id, boolean play) {
+        playSelection(queue, id, play, viewSource());
+    }
+
+    private void playSelection(List<MusicCatalog.Song> queue, long id, boolean play, PlaybackSource source) {
         int index = 0;
         while (index < queue.size() && queue.get(index).id() != id) index++;
         if (index == queue.size()) return;
         restoreAttempted = true;
-        pending = new Selection(queue, index, play, viewSource());
+        pending = new Selection(queue, index, play, source);
         if (player.controller() == null) player.connect();
         else applySelection();
     }
@@ -1041,12 +1056,52 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
     }
 
     void restorePlayback(MediaItem live) {
+        // A recreated activity already knows which page to display. Leave a live queue untouched.
+        if (preservePage && live != null) return;
         long user = profile.optLong("UserID");
         long previous = profile.optLong("LastSongID");
         MusicCatalog.Song last = live == null ? byId.get(PlaybackSource.lastSong(prefs, user, previous)) : selectedSong(live);
         if (last == null) last = byId.get(previous);
         if (last == null) { restorePlayerOpen = false; return; }
-        showLocation(last, PlaybackSource.read(prefs, user, last, live), live == null);
+        PlaybackSource source = PlaybackSource.read(prefs, user, last, live);
+        if (preservePage) restorePausedQueue(last, source);
+        else showLocation(last, source, live == null);
+    }
+
+    private void restorePausedQueue(MusicCatalog.Song song, PlaybackSource source) {
+        if (source.kind() == PlaybackSource.Kind.PLAYLIST) {
+            request(owner -> MusicCatalog.songs(api.list(owner, collectionPath(source.playlistId()))),
+                    result -> restoreQueueFrom(song, source, result, source.playlistId()),
+                    message -> restoreQueueFrom(song, PlaybackSource.home(song), songs, -1));
+        } else if (source.kind() == PlaybackSource.Kind.FAVORITES) {
+            if (favoritesLoading) {
+                restoreAttempted = false; // Retry when the in-flight favorites request finishes.
+                return;
+            }
+            restoreQueueFrom(song, source, liked.values(), 0);
+        } else {
+            restoreQueueFrom(song, source, songs, -1);
+        }
+    }
+
+    private void restoreQueueFrom(MusicCatalog.Song song, PlaybackSource source,
+                                  Iterable<MusicCatalog.Song> tracks, long collection) {
+        // A song selected while the playlist was loading takes precedence.
+        MediaController controller = player.controller();
+        if (pending != null || (controller != null && controller.getCurrentMediaItem() != null)) return;
+        String filter = source.query().trim().toLowerCase(Locale.ROOT);
+        List<LibraryScreen.Row> rows = new ArrayList<>();
+        for (var track : tracks) {
+            if (source.includes(track) && track.matches(filter)) addSongRow(rows, track);
+        }
+        sortOrder(collection).sort(rows);
+        List<MusicCatalog.Song> queue = new ArrayList<>(rows.size());
+        for (var row : rows) queue.add(row.song());
+        if (collection >= 0 && rows.stream().noneMatch(row -> row.song().id() == song.id())) {
+            restoreQueueFrom(song, PlaybackSource.home(song), songs, -1);
+            return;
+        }
+        playSelection(queue, song.id(), false, source);
     }
 
     private void playbackChanged() {
@@ -1620,6 +1675,8 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         lyricsOpen = false;
         libraryLoaded = false;
         restoreAttempted = false;
+        preservePage = false;
+        accountScrollY = 0;
         location = null;
         returnToSource = false;
         lyricsRequested = false;
