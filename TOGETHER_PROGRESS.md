@@ -1,6 +1,14 @@
 # Together V1.0 开发进度
 
-当前集成分支为 `feature/together`，基线为 `35c7c4b`。生产服务、数据库结构、发布渠道及远程仓库均保持原状。
+当前集成分支为 `feature/together`。2.2.0 Beta 已包含 2.1.11，Web 静态资源和家庭 HTTPS 监听器已更新。公网 WSS 仍返回 404，`backend/data/together.disabled` 保持存在。GitHub 和 App 内仍为 2.1.11。
+
+## 2.2.0 Beta
+
+1. 已验证本机 HTTPS、SQL Server 三张表所需字段（零行查询）、公网就绪接口 200、未登录配置接口 401。部署时跳过建表逻辑，启动后已移除临时标记。只重启了 8444 对应的 Uvicorn 子进程，原启动器自动恢复隧道。
+2. 主机认证门槛生效，公网 WSS 仍被作为普通 HTTP 请求处理。需要受信任的中继管理会话应用 [Upgrade 补丁](deployment/public/enable_together.py)。客户端使用的 SSH 反向隧道无 shell。后续验证顺序见[部署说明](TOGETHER_DEPLOYMENT.md)。
+3. 本地已构建和校验签名包，尚未打远程标签或发布。需确认是否在现有 Latest 渠道向全体用户提供可选 Beta 更新。实际手机和公网连续播放仍待验收。
+
+## M1 至 M7 历史记录
 
 |阶段|实现及验证|
 |---|---|
@@ -15,11 +23,11 @@
 | M6-03 | 加入运行时停用标记和账号恢复，修复暂停后快速拖动时的版本竞争。两套 Python 环境各 34/34，Android 全套 34/34，双端回环 WSS、临时 FFmpeg 和双 Chrome 回归通过。 |
 | M7 | 八份文档、模板解析、回滚与测试清单完成。尚未部署、发布、合并或远程推送。 |
 
-## 当前结论
+## M7 交付时结论
 
 本地候选版本已具备进入预发布验收的条件。上线仍待真实 SQL Server 副本、目标中继配置与 SSH 长连接、实际 Android 设备和公网连续播放验收。本机仅测试了虚拟两小时时间线。Android 使用 Robolectric 和实际 OkHttp 连接，没有把 JVM 测试记为实机播放。调试包只保存在本地构建目录。
 
-## 接续顺序
+## M7 验收计划
 
 1. 按[测试报告](TOGETHER_TEST_REPORT.md)重跑可重复测试，准备独立测试数据库、测试域名、两部手机和浏览器。核实环境中的原有建表逻辑不会指向生产数据库。
 2. 根据[部署说明](TOGETHER_DEPLOYMENT.md)演练，验证随时停用与[回滚](TOGETHER_ROLLBACK.md)。

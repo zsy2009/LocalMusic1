@@ -1,6 +1,20 @@
 # Together V1.0 部署与升级
 
-当前为本地候选版本，未上线。以下是批准上线后由部署人员执行的步骤。先在隔离环境演练，检查[测试报告](TOGETHER_TEST_REPORT.md)中的待验收项并准备[回滚](TOGETHER_ROLLBACK.md)。
+## 2.2.0 Beta 发布现场
+
+家庭监听器和 Web 静态文件已就绪。一起听因公网 Upgrade 未通过而保持停用。应用内及 GitHub 尚未发布 Beta。旧环境使用的 Windows 反向隧道只有端口转发权限。以下操作需要在已确认身份的中继管理会话执行。
+
+1. 将 [enable_together.py](deployment/public/enable_together.py) 置于中继管理目录。单个文件即可使用。在该目录用 `sudo python3 enable_together.py` 预览差异。它只接受已有代理认证、TLS 校验和真实 IP 的标准站点配置。若现场配置不同，先人工对照 [HTTPS 模板](deployment/public/music.yuzusoft.cn.https.conf)，保留现场证书与路由。
+2. 确认差异仅为两条 map 和两个代理头。执行 `sudo python3 enable_together.py --apply`。脚本在 /var/backups 保留原配置，通过 nginx -t 后平滑重载，失败时恢复。无须修改隧道或开放新端口。
+3. 一起听仍关闭时，公网 `/api/ws` 的 WebSocket 握手应从 404 变为 403。条件符合后移除 Windows 项目里的 `backend/data/together.disabled`。用项目 Python 从 deployment/android 目录运行 `python -c "import publish_release as r; r.check_together()"`，需要 101 和 AUTH_REQUIRED 两项通过。失败时立即恢复停用标记，个人播放保持可用。
+4. 用受控账号验证实际房间和个人播放。验证升级目标范围。当前更新系统只同步 Latest，发布到该通道会向全部用户展示 2.2.0 Beta。独立预发布需要另行安排渠道，勿直接调用默认发布脚本。
+5. 双渠道发布范围确认后，使用已签名 APK 和原日期，`python deployment/android/publish_release.py android/app/build/outputs/apk/release/MusicCloud-20261227-v2.2.0.apk --date 20261227 --notes deployment/android/release-notes/2.2.0.md`。核实源码与包对应、清单版本码 35，检查 GitHub 和 App 内实际下载文件的大小与 SHA-256。发布脚本会推送版本标签并设置 Latest。请勿在未确认范围时执行。
+
+本轮家庭服务启动时通过 `backend/data/android/skip-schema-init` 阻止原建表逻辑，已在新服务就绪后移除。此临时文件仅适用于已存在完整表结构的家庭监听器。
+
+## 完整环境部署参考
+
+先在隔离环境演练，检查[测试报告](TOGETHER_TEST_REPORT.md)中的待验收项并准备[回滚](TOGETHER_ROLLBACK.md)。
 
 ## 1. 确认版本和隔离环境
 
@@ -43,4 +57,4 @@ $python = 'C:\ProgramData\MusicCloudPython\python.exe'
 2. 测试服移除停用标记，刷新页面，使用两个受控测试账号验证邀请、切歌、离开、刷新恢复和管理员封禁。通过桌面网络和移动网络检查双栈 WSS。
 3. 使用主工程的 JDK 17、SDK 35、Build Tools 35.0.0 及 Gradle 8.13 构建 Debug。通过 `-PmusiccloudHttpsHost=测试域名` 指向可信 HTTPS 测试站点，避免使用正式账号。实机覆盖见测试报告。
 4. 完成测试并获得最终上线确认后再切换正式入口、启用功能和监控。观察握手失败、房间退出、超时、SQL 响应时间、转码排队、内存和带宽。发现异常时优先停用 Together。
-5. 本次未增加正式 Android 版本号，未签发或发布正式包。正式升级需单独安排更高的 versionCode、签名和双渠道发布验证。
+5. 2.2.0 Beta 已在本地签名。后续稳定版须使用更高的 versionCode，重新签名和验证双渠道。

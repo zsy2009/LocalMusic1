@@ -102,8 +102,30 @@ def upload(session, release, name, contents, content_type, size, digest):
         raise ValueError(f"GitHub asset does not match {name}")
 
 
+def check_together():
+    """Verify the public proxy reaches the authenticated room endpoint, without a user token."""
+    from websockets.sync.client import connect
+    from websockets.exceptions import InvalidStatus
+
+    try:
+        with connect(ORIGIN.replace("https://", "wss://") + "/api/ws", origin=ORIGIN,
+                     open_timeout=8, close_timeout=3) as ws:
+            ws.send('{"type":"PING"}')
+            reply = json.loads(ws.recv(timeout=8))
+            if reply.get("type") != "ERROR" or reply.get("code") != "AUTH_REQUIRED":
+                raise RuntimeError("Unexpected response from the Together authentication endpoint")
+    except InvalidStatus as exc:
+        raise RuntimeError(f"Together WSS upgrade failed with HTTP {exc.response.status_code}") from None
+    print("Public WSS upgrade and mandatory authentication verified", flush=True)
+
+
 def publish(apk, manifest):
     tag = "v" + manifest["versionName"]
+    title = f"MusicCloud {manifest['versionName']}"
+    if manifest["notes"].startswith(f"## {title} Beta"):
+        title += " Beta"
+    if manifest["versionName"] == "2.2.0":
+        check_together()
     commit = git("rev-parse", "HEAD")
     base = f"https://api.github.com/repos/{REPOSITORY}/releases"
     metadata = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
@@ -133,7 +155,7 @@ def publish(apk, manifest):
             listing.raise_for_status()
             release = next((item for item in listing.json() if item["tag_name"] == tag), None)
             if release is None:
-                response = session.post(base, json={"tag_name": tag, "name": f"MusicCloud {manifest['versionName']}",
+                response = session.post(base, json={"tag_name": tag, "name": title,
                                                     "body": manifest["notes"], "draft": True}, timeout=30)
                 response.raise_for_status()
                 release = response.json()
@@ -158,9 +180,20 @@ def wait_for_server(manifest, seconds):
         try:
             response = requests.get(base + "latest.json", timeout=8)
             if response.ok and response.json() == manifest:
-                apk = requests.head(base + apk_path(manifest).as_posix(), timeout=8)
-                if apk.ok and apk.headers.get("Content-Length") == str(manifest["size"]):
-                    print(f"Server is serving {manifest['filename']}", flush=True)
+                with requests.get(base + apk_path(manifest).as_posix(), stream=True, timeout=30,
+                                  allow_redirects=False) as apk:
+                    apk.raise_for_status()
+                    if apk.status_code != 200:
+                        raise RuntimeError("Update server did not return the full APK")
+                    digest, size = hashlib.sha256(), 0
+                    for chunk in apk.iter_content(256 * 1024):
+                        size += len(chunk)
+                        if size > manifest["size"]:
+                            raise RuntimeError("Published APK exceeds the package size")
+                        digest.update(chunk)
+                    if size != manifest["size"] or digest.hexdigest() != manifest["sha256"]:
+                        raise RuntimeError("Update channel APK size or SHA-256 does not match GitHub")
+                    print(f"Verified {manifest['filename']} ({size} bytes, SHA-256 matched)", flush=True)
                     return
         except (requests.RequestException, ValueError):
             pass
