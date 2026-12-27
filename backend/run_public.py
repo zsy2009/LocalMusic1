@@ -92,6 +92,9 @@ def _ensure_tls_cert(cert_file: Path, key_file: Path) -> None:
 
 
 def _serve(protocol: str, host: str, port: int, cert_file: Path, key_file: Path) -> None:
+    # The common public WSS listener is started by deployment/android/start-home.ps1.
+    # Separate IPv4/IPv6 workers must not silently create parallel room registries.
+    os.environ["MUSICCLOUD_TOGETHER"] = "0"
     sock = _bind_socket(host, port)
     config_kwargs = {"app": "main:app", "host": host, "port": port}
     if protocol == "https":

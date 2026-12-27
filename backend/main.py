@@ -3979,6 +3979,14 @@ def stream_song(
 app.include_router(android_router(get_current_user, require_admin))
 app.state.together = Together(get_db_connection, fetch_active_ban, load_auth_user, decode_token)
 app.include_router(app.state.together.router)
+
+
+@app.get("/api/together/config")
+def together_config(user: dict = Depends(get_current_user)):
+    return {"enabled": app.state.together.enabled, "version": 1}
+
+
+
 app.mount("/", StaticFiles(directory=FRONTEND_DIR, html=True), name="frontend")
 
 if __name__ == "__main__":
