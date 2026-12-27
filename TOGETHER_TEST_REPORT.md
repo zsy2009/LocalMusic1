@@ -1,0 +1,65 @@
+# Together V1.0 本地验收报告
+
+**结论为可进入隔离预发布验收，尚未批准生产上线。** 本次在 Windows 上使用真实本机 TCP 连接、临时测试账号和静音音频。没有写入正式播放统计、用户记录或真实音乐目录。项目旧启动代码导入时会执行建表检查，后端测试在导入前替换数据库工厂、屏蔽 .env 和真实 ODBC 驱动，并在结束时断言驱动未被调用。日志中的迁移检查提示来自模拟对象。
+
+## 最终结果
+
+|测试|记录|覆盖范围|
+|---|---|---|
+|Python 3.12.13 全新环境|34 通过，0 跳过，10.579 秒|FastAPI 0.168.5、Uvicorn 0.58.0、websockets 16.1.1|
+|项目依赖优先的隔离环境|34 通过，0 跳过，10.479 秒|FastAPI 0.139.0、Uvicorn 0.50.2，补充测试环境的 websockets 16.1.1|
+|Android Debug|assembleDebug 成功|主 Java 工程，JDK 17、Gradle 8.13、SDK 35。未生成正式发布包。|
+|Android 全量测试|34 通过，0 跳过，0 失败|在跨端环境执行 testDebugUnitTest。原有 30 项和 Together 的时钟、指令版本、服务生命周期、跨端协议四项。|
+|双 Web|通过|独立 Chrome 上下文，1320 和 390 像素宽视口。创建、邀请、播放中加入、文本安全展示、切歌、暂停、紧接着定位、刷新恢复、解散、个人切歌。最终一次校正采样时刻后的时间线差 65 ms。|
+|Web 与 Java，Java 与 Java|协议通过|Chrome 创建共享房间，两个 Robolectric 客户端运行 Android 的 TogetherWire 和真实 OkHttp WebSocket。两端收到相同播放实例，验证 NEXT、PAUSE、SEEK 到 18.4 秒、网络切换重新认证、成员去重、聊天、Web RESUME。未测手机扬声器输出。|
+|IPv4 与 IPv6 WSS|通过|临时证书与独立信任上下文，在 127.0.0.1 和 ::1 进行 TLS、代理凭据、身份认证和心跳。没有接入公网隧道。|
+|音频回归|通过|3.5 秒临时 WAV，曲长实测 3500 ms，使用项目 FFmpeg 生成标准 AAC 和高音质 MP3。三种音质分别请求完整文件和中间 256 字节，200、206 及逐字节比较通过。|
+|配置模板|解析通过|Crossplane 在 http 上下文解析 HTTPS 模板，忽略依赖中继文件的 include。未代替目标机 nginx -t。|
+
+Python 34 项由 5 项原有歌词翻译测试、9 项房间逻辑测试及 20 项连接与集成测试组成。两套 Python 环境测试内容相同。Android 独立运行若未提供临时联调服务，跨端用例会显式跳过。上表的全量结果来自开启联调服务后的重跑。
+
+## 性能和资源
+
+- 在一个 Uvicorn 测试进程同时创建 2、5、10 人三间房。17 条真实回环 WebSocket 连接并发点歌，校验各房间快照相同且房间之间隔离。每间房执行六次定位。第一轮 18 次从发送到全部成员收齐的中位耗时 5.81 ms、最大 35.53 ms。复跑中位 5.38 ms、最大 35.64 ms。服务端 SQL 和曲库使用测试替身。这是控制消息延迟，不是音频输出差。
+- 2,200 次内存加入退出循环。第 200、1,200、2,200 次垃圾回收后，tracemalloc 记录 14,536、14,628、14,656 字节，剩余一个房主和一个连接。关闭实际三间房后用户、房间、设备、发送队列和连接登记均归零。这个样本不保证全天运行无泄漏。
+- 服务端虚拟时钟每次推进 250 ms，共 28,800 步，以 181,023 ms 曲长循环，最终位置等于两小时对曲长取余。客户端另用 600 ppm 漂移模型和延迟异常值进行两小时虚拟时间测试，峰值约 100.3 ms，初始一次定位。均为加速模拟，未在真实设备上连续播放两小时。
+- 浏览器测试采用临时静音 WAV、自动播放测试开关和回环 HTTP。采样反映 HTMLMediaElement 时间线。公网 200 ms 仍为优化目标，不能据此推断耳机输出、跨地区延迟或所有网络的误差分布。
+
+## 已定位并修正的问题
+
+1. 旧扫描记录将曲长截为整秒，可能丢失末尾。增加按文件版本缓存的精确时长读取。
+2. 暂停后立即定位时后一个动作可能携带旧版本。服务端对发起者确认 request_id，Web 和 Android 按确认顺序执行本机播放操作，过期或断线时丢弃待执行意图。双 Web 重测包含该场景。
+3. 跨端测试曾假定 NEXT 后仍然暂停。NEXT 会开始播放，测试改为等待明确的 PAUSE 快照再定位并验证 RESUME。
+4. Chrome 切歌会取消旧的 Range 请求，Windows 测试服务器曾出现异步传输关闭提示。隔离 Web 工具使用 SelectorEventLoop，重跑通过。生产事件循环未改变。
+
+## 重跑步骤
+
+在仓库根目录使用 PowerShell。先按[部署文档](TOGETHER_DEPLOYMENT.md)创建独立 Python 3.12 环境。Web 工具需要本机 Chrome、Node 和可解析的 playwright 包。Node 仅为测试执行器。FFmpeg 放在项目已有位置或可执行文件搜索路径。没有 FFmpeg 时该用例只验证原始文件。
+
+```powershell
+$python = '.\.venv\Scripts\python.exe'
+& $python -B -m unittest discover -s backend -p 'test_*.py' -v
+& $python -B tools/test_together_load.py
+node tools/test-together-sync.mjs
+& $python -B tools/test_together_web.py
+```
+
+本机 Android 工具布局如下，其他机器按实际目录调整。首次构建需要预先准备 Gradle 缓存及 Robolectric SDK 35 镜像。跨端工具会在本机开启独立应用，自动分配回环端口、临时邀请码和令牌，结束后释放。测试不使用生产账号。
+
+```powershell
+$tools = Join-Path $env:LOCALAPPDATA 'MusicCloudAndroid'
+$env:JAVA_HOME = Join-Path $tools 'jdk-17.0.21.1+2'
+$env:ANDROID_HOME = Join-Path $tools 'sdk'
+$env:TOGETHER_GRADLE = Join-Path $tools 'gradle-8.13\bin\gradle.bat'
+& $env:TOGETHER_GRADLE --offline -p android :app:assembleDebug
+& $python -B tools/test_together_web.py --android
+```
+
+## 待验收清单
+
+- [ ] 使用独立 SQL Server 副本覆盖真实 ODBC、账号禁用、权限更新、曲库文件丢失、管理面板、数据库中断和恢复。确认无新的 DDL。
+- [ ] 目标 Nginx 执行配置检查，校验证书、反向代理、SSH 长连接、真实客户端地址、IPv4 和可用时的 IPv6。中继未配置 IPv6 时不发布 AAAA。
+- [ ] 两台实际手机及一台 Web 设备通过测试域名加入同一房间。实际播放常用格式、切换音质、切换扬声器和蓝牙、锁屏、耳机按键、通知栏、来电、断网、Wi-Fi 和蜂窝切换、后台省电、系统回收与重新进入。
+- [ ] 未授权自动播放的浏览器、移动 Safari 和真实手机窄屏测试。执行弱网下的冷转码、快速切歌、反复接管房主和停用演练。
+- [ ] 真实网络连续播放两小时。逐端记录时间线误差的中位、P95、峰值、缓冲时间与重连次数，区分稳定播放和缓冲恢复。观察 SQL 查询延迟、CPU、内存和上行带宽。
+- [ ] 确认正式包版本号、签名、双渠道发布步骤和最终上线授权。当前没有发布或切换正式流量。
