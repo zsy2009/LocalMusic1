@@ -17,8 +17,9 @@ android {
         applicationId 'org.musiccloud.android'
         minSdk 26
         targetSdk 35
-        versionCode 34
-        versionName '2.1.11'
+        versionCode 35
+        versionName '2.2.0'
+        buildConfigField 'String', 'RELEASE_SUFFIX', '" Beta"'
         buildConfigField 'String', 'HTTPS_HOST', '"' + httpsHost + '"'
     }
 
@@ -30,6 +31,11 @@ android {
         buildConfig true
     }
     testOptions.unitTests.includeAndroidResources = true
+    // Isolate Robolectric frame scheduling after Activity recreation from later test classes.
+    testOptions.unitTests.all {
+        forkEvery = 1
+        maxParallelForks = 2
+    }
     packaging.resources.excludes += 'META-INF/versions/9/OSGI-INF/MANIFEST.MF'
 }
 

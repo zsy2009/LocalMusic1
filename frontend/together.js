@@ -3,6 +3,11 @@ import {RoomPlayer} from './together-player.js';
 
 const modes = {loop:'列表循环',order:'顺序播放',shuffle:'随机播放',one:'单曲循环',turn:'轮流点歌'};
 const presets = {host:'房主控制',shared:'共同听歌',radio:'私人电台'};
+const descriptions = {
+    host:'成员可以点歌，房主和管理员控制播放与队列。',
+    shared:'成员都能点歌、暂停、拖动进度、切歌和整理队列。',
+    radio:'成员只能收听，不能点歌、控制播放或投票切歌。'
+};
 const rights = {add:'点歌',pause:'暂停与继续',skip:'切歌',seek:'拖动进度',manage:'管理队列'};
 const roles = {owner:'房主',admin:'管理员',member:'成员'};
 const errors = {
@@ -47,10 +52,12 @@ function check(title, value, changed) {
 export function mount() {
     const sheet=node('link');
     sheet.rel='stylesheet';
-    sheet.href='/together.css?v=1';
+    sheet.href='/together.css?v=220b';
     document.head.append(sheet);
     const launcher=button('一起听', () => open(!panel.hidden));
     launcher.id='tg-launch';
+    launcher.setAttribute('aria-controls','tg-panel');
+    launcher.setAttribute('aria-expanded','false');
     document.querySelector('#player-bar .custom-controls').prepend(launcher);
     const bar=node('div');
     bar.id='tg-bar';
@@ -61,20 +68,52 @@ export function mount() {
     panel.hidden=true;
     panel.setAttribute('aria-label','一起听');
     panel.innerHTML=`
-        <header><div><strong>一起听</strong><small id="tg-status">私人房间</small></div>
-        <button id="tg-hide" aria-label="收起一起听">✕</button></header>
+        <header>
+          <svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
+            <path d="M4 20v-4a12 12 0 0 1 24 0v4M4 18h4v8H6a2 2 0 0 1-2-2zm24 0h-4v8h2a2 2 0 0 0 2-2zM12 17v5m4-9v12m4-8v5"/>
+          </svg>
+          <div><strong>一起听</strong><span class="tg-beta">2.2.0 Beta</span><small id="tg-status">私密房间 · 最多 10 人</small></div>
+          <button id="tg-help" aria-expanded="false" aria-controls="tg-guide">玩法与规则</button>
+          <button id="tg-hide" aria-label="收起一起听">✕</button>
+        </header>
+        <section id="tg-guide" hidden tabindex="-1">
+          <h3>第一次一起听</h3>
+          <p>选一首歌，选好房间模式，点「创建并进入」。房主点「复制邀请」私发给朋友。收到邀请后登录，打开链接或在「加入房间」粘贴完整链接。</p>
+          <h4>谁能控制播放？</h4>
+          <p>房主控制 · 成员可点歌，由房主和管理员控制播放。<br>共同听歌 · 大家都能控制播放和队列。<br>私人电台 · 成员默认只能收听，不能投票。</p>
+          <p>房主可在「设置」调整成员权限，在「成员」任命管理员或转让房主。管理员可移出普通成员。只有房主能解散房间。</p>
+          <h4>点歌和切歌</h4>
+          <p>在「队列」搜索歌曲。「点歌」排到队尾，「插播」排到下一首，「立即」会让全房切歌。按在线账号一人一票，超过半数就切歌，例如 4 人在线需要 3 票。</p>
+          <h4>只想自己停一下？</h4>
+          <p>点「暂时离开」，回来点「重新同步」。音量和音质只影响自己。有权限时，暂停和拖动进度会影响全房。听不到声音时先点「开始收听」。</p>
+          <h4>邀请与聊天</h4>
+          <p>每房最多 10 个账号。邀请自生成起 24 小时有效，请勿公开转发。房主可在设置换新链接，移出成员也会使旧链接失效。</p>
+          <p>请尊重他人，不刷屏，不发隐私或账号凭据。每条最多 240 字，文字和表情合计每 5 秒最多 4 条。房间只保留最近 40 条消息和动态，解散即清空。</p>
+          <h4>离开与重连</h4>
+          <p>一个账号可用多台设备加入同一房间。「退出」仅退出本机并恢复个人播放。全部设备断线后，成员保留 30 秒，房主保留 60 秒，超时优先由在线管理员接任。服务重启会结束房间。</p>
+          <button id="tg-back" class="primary">返回一起听</button>
+        </section>
         <div id="tg-warn" role="status"></div>
         <section id="tg-home">
-          <h3>创建房间</h3><div id="tg-create-options"></div>
-          <button id="tg-create" class="primary">创建并进入</button>
-          <h3>加入朋友的房间</h3>
-          <input id="tg-code" autocomplete="off" placeholder="粘贴私密邀请链接或邀请码">
-          <button id="tg-join">加入房间</button>
+          <div class="tg-create-box">
+            <h3>创建房间</h3><small id="tg-inherit"></small>
+            <div id="tg-create-options"></div>
+            <button id="tg-create" class="primary">创建并进入</button>
+            <small>进房后点「复制邀请」，把链接私发给朋友。</small>
+          </div>
+          <h3>有朋友邀请你？</h3>
+          <div class="tg-join-row">
+            <input id="tg-code" autocomplete="off" aria-label="私密邀请链接" placeholder="粘贴邀请链接或邀请码">
+            <button id="tg-join">加入房间</button>
+          </div>
+          <small>邀请自生成起 24 小时内有效，请勿公开转发。</small>
           <button id="tg-recover">恢复当前账号的房间</button>
         </section>
         <section id="tg-room" hidden>
           <div id="tg-track"></div><div id="tg-tools"></div>
+          <small id="tg-access"></small>
           <nav id="tg-tabs"></nav>
+          <input id="tg-search" type="search" autocomplete="off" hidden placeholder="搜索歌名或歌手点歌" aria-label="搜索曲库点歌">
           <div id="tg-list"></div>
           <form id="tg-form"><input maxlength="240" id="tg-text" autocomplete="off" placeholder="说点什么…"><button>发送</button></form>
         </section><footer id="tg-footer"></footer><pre id="tg-debug" hidden></pre>`;
@@ -95,18 +134,44 @@ export function mount() {
             return true;
         } catch { return false; }
     });
+    let noticeTimer;
     function warn(info) {
+        clearTimeout(noticeTimer);
         $('warn').textContent=info;
+        $('warn').classList.toggle('success',info.startsWith('已复制'));
+        if (info) noticeTimer=setTimeout(()=>{ $('warn').textContent=''; },6500);
         if (panel.hidden && info) showToast(info,true);
     }
     const player=new RoomPlayer(link.clock,warn);
     function open(hide=false) {
         panel.hidden=hide;
-        if (!hide) render();
+        launcher.setAttribute('aria-expanded',String(!hide));
+        if (hide) {
+            guide(false);
+            if (panel.contains(document.activeElement)) launcher.focus();
+        } else { render(); $('hide').focus({preventScroll:true}); }
+    }
+    function guide(show) {
+        $('guide').hidden=!show;
+        $('help').setAttribute('aria-expanded',String(show));
+        $('help').textContent=show?'返回':'玩法与规则';
+        panel.scrollTop=0;
+        if (show) $('guide').focus();
+        else if (!panel.hidden) $('help').focus();
+    }
+    $('help').onclick=()=>guide($('guide').hidden);
+    $('back').onclick=()=>guide(false);
+    $('code').onkeydown=e=>{if(e.key==='Enter' && !e.isComposing) $('join').click();};
+    function closeTop() {
+        if (!$('guide').hidden) guide(false);
+        else open(true);
     }
     $('hide').onclick=()=>open(true);
-    document.addEventListener('keydown',e=>{if (e.key==='Escape') open(true);});
-    $('create-options').append(select(presets,preset,v=>preset=v),
+    document.addEventListener('keydown',e=>{if (e.key==='Escape' && !panel.hidden) closeTop();});
+    const hint=node('small',descriptions[preset]);
+    const chooser=select(presets,preset,v=>{preset=v; hint.textContent=descriptions[v];});
+    chooser.setAttribute('aria-label','房间模式');
+    $('create-options').append(chooser,hint,
         check('导入个人播放队列（最多 200 首）',false,v=>inherit=v));
     function start(initial) {
         starting=true;
@@ -127,7 +192,7 @@ export function mount() {
     $('recover').onclick=()=>start({type:'RECOVER'});
     $('join').onclick=()=>{
         const pair=$('code').value.trim().split('#together=').pop().split('.');
-        if (pair.length!==2 || !/^[a-f0-9]{20}$/.test(pair[0])) return warn('请粘贴完整邀请链接');
+        if (pair.length!==2 || !/^[a-f0-9]{20}$/.test(pair[0]) || !/^[A-Za-z0-9_-]{32}$/.test(pair[1])) return warn('请粘贴完整邀请链接');
         $('code').value='';
         start({type:'JOIN',room_id:pair[0],invite:pair[1]});
     };
@@ -155,9 +220,12 @@ export function mount() {
         resetIntents();
         starting=false;
         state=null;
+        search=''; tab='队列'; $('text').value='';
+        $('track').replaceChildren();
+        guide(false);
         sessionStorage.removeItem(key);
         player.restore(logout);
-        $('status').textContent='私人房间';
+        $('status').textContent='私密房间 · 最多 10 人';
         $('list').replaceChildren();
         $('debug').textContent='';
         render();
@@ -175,7 +243,9 @@ export function mount() {
         } else if (m.type==='STATE') {
             if (state && (m.state.room_id!==state.room_id || m.state.seq<state.seq)) return;
             starting=false;
+            if (!state) {warn(''); $('code').value='';}
             state=m.state;
+            if (!can('add')) search='';
             sessionStorage.setItem(key,state.room_id);
             player.apply(state);
             render();
@@ -195,7 +265,8 @@ export function mount() {
             else fallback();
         }
     }
-    const can=r=>state && (state.members.find(m=>m.user_id===link.uid)?.role!=='member'||state.rights.includes(r));
+    const role=()=>state?.members.find(m=>m.user_id===link.uid)?.role || 'member';
+    const can=r=>state && (role()!=='member'||state.rights.includes(r));
     const mode=()=>act('MODE',{mode:Object.keys(modes)[(Object.keys(modes).indexOf(state.mode)+1)%5]});
     const selectSong=s=>act(can('skip')?'PLAY':'ADD',{song_id:s.SongID});
     $('toggle').onclick=()=>{
@@ -216,6 +287,7 @@ export function mount() {
         if (text) act('CHAT',{text});
         $('text').value='';
     };
+    $('search').oninput=()=>{ search=$('search').value; renderRows(); };
     function renderRows() {
         const list=$('list'), offset=list.scrollTop;
         list.replaceChildren();
@@ -227,13 +299,12 @@ export function mount() {
             list.append(r);
             return r;
         }
+        $('search').hidden=tab!=='队列'||!can('add');
         if (tab==='队列') {
             if (can('add')) {
-                const input=node('input');
-                input.placeholder='搜索曲库点歌';
-                input.value=search;
-                input.oninput=()=>{search=input.value; renderRows(); list.firstChild.focus();};
-                list.append(input);
+                const input=$('search');
+                input.hidden=false;
+                if (input.value!==search) input.value=search;
             }
             if (search) {
                 for (const s of allSongsRaw.filter(s=>(s.Title+' '+s.Artists).toLowerCase().includes(search.toLowerCase())).slice(0,20)) {
@@ -255,7 +326,7 @@ export function mount() {
                     }
                 });
                 if (state.queue.length && can('manage')) list.append(button('清空队列',()=>confirm('清空所有点歌？')&&act('CLEAR')));
-                if (!state.queue.length) list.append(node('p','还没有歌曲，去曲库挑一首吧。'));
+                if (!state.queue.length) list.append(node('p',can('add')?'搜索喜欢的歌，点「点歌」加入队列。':'还没有歌曲，等房主选一首吧。'));
                 if (state.history.length) list.append(node('h4','播放历史'));
                 for (const entry of [...state.history].reverse()) row(song(entry.song_id),entry.name);
             }
@@ -275,6 +346,7 @@ export function mount() {
                     r.append(button('移出',()=>confirm('将 '+m.name+' 移出？原邀请同时失效。')&&act('KICK',{user_id:id})));
             }
         } else if (tab==='聊天') {
+            if (!state.chat) list.append(node('small','房主已关闭聊天。'));
             if (!showMessages) list.append(node('p','已隐藏房间消息，可在设置中开启。'));
             else for (const e of state.events) {
                 const title=({JOINED:'加入房间',LEFT:'离开房间',OWNER:'成为房主',REQUEST:'点播了 '+song(e.text)})[e.kind];
@@ -290,10 +362,11 @@ export function mount() {
                 select({'0.75':'0.75×','1':'1×','1.25':'1.25×','1.5':'1.5×','2':'2×'},state.playback_rate,v=>act('RATE',{playback_rate:Number(v)})));
             if(owner) {
                 list.append(node('h4','成员权限'),select(presets,state.preset,v=>act('SETTINGS',{preset:v})));
+                list.append(node('small','切换模式会重置下方权限。'+descriptions[state.preset]));
                 for(const [key,title] of Object.entries(rights))
                     list.append(check(title,state.rights.includes(key),on=>act('SETTINGS',{rights:on?[...state.rights,key]:state.rights.filter(x=>x!==key)})));
                 list.append(check('允许聊天',state.chat,chat=>act('SETTINGS',{chat,rights:state.rights})),
-                    button('撤销旧邀请并复制新链接',()=>act('ROTATE_INVITE')));
+                    button('更换邀请链接',()=>confirm('原链接将立即失效，确认更换并复制新链接？')&&act('ROTATE_INVITE')));
             }
         }
         list.scrollTop=tab==='聊天'?list.scrollHeight:offset;
@@ -306,19 +379,30 @@ export function mount() {
         const footer=$('footer');
         footer.replaceChildren();
         if (!state) {
+            $('inherit').textContent=currentSongId?'从「'+song(currentSongId)+'」的当前进度开始。':'可以先建空房，进房后再点歌。';
             if (starting) footer.append(button('取消连接',()=>end()));
             return;
         }
         const s=state;
         $('track').replaceChildren(node('strong',s.song_id?song(s.song_id):'等待点歌'),
             node('small',(s.current?s.current.name+' 点播 · ':'')+modes[s.mode]+(s.next?' · 下一首 '+song(s.next.song_id):'')));
+        const online=s.members.filter(m=>m.online).length;
+        const voted=s.votes.includes(link.uid);
+        const vote=button((voted?'已投票 ':'投票切歌 ')+s.votes.length+'/'+(Math.floor(online/2)+1),()=>act('VOTE'));
+        vote.disabled=voted||!s.current;
+        vote.hidden=s.preset==='radio'&&role()==='member';
+        const allowed=s.rights.map(k=>rights[k]).join('、');
+        $('access').textContent=presets[s.preset]+' · '+roles[role()]+' · '+(role()==='member'?(allowed?'可'+allowed:'仅收听'):'可控制全房播放');
         $('tools').replaceChildren(button(player.away?'重新同步':'暂时离开',()=>{
             player.away=!player.away;
             if (!player.away) {link.wake(); player.apply(state,true);}
             else player.align();
             render();
-        }), button('投票切歌 '+s.votes.length,()=>act('VOTE')),button('重试',()=>player.apply(state,true)));
-        $('tabs').replaceChildren(...['队列','成员','聊天','设置'].map(t=>button(t,()=>{tab=t;render();},tab===t?'primary':'')));
+        }), vote, button('重新加载',()=>player.apply(state,true)));
+        const play=button('',()=>$('toggle').click(),'primary');
+        play.id='tg-play';
+        $('track').append(play);
+        $('tabs').replaceChildren(...['队列','成员','聊天','设置'].map(t=>button(t,()=>{tab=t;render(); $('list').scrollTop=t==='聊天'?$('list').scrollHeight:0;},tab===t?'primary':'')));
         $('form').hidden=tab!=='聊天'||!s.chat;
         if (link.uid===s.owner_id) footer.append(button('复制邀请',()=>act('INVITE'),'primary'),
             button('解散',()=>confirm('确认解散房间？')&&act('CLOSE')));
@@ -335,7 +419,10 @@ export function mount() {
         $('status').textContent=link.label+' · '+format(now-state.created_at_ms)+' · '+state.members.length+'/'+state.capacity+' 人';
         $('toggle').textContent=player.blocked?'开始收听':player.away?'回到房间':state.playing?'暂停':'播放';
         $('seek').disabled=!can('seek');
-        $('toggle').disabled=!player.away&&!player.blocked&&!can('pause');
+        $('toggle').disabled=!state.current||(!player.away&&!player.blocked&&!can('pause'));
+        const play=$('play');
+        play.hidden=$('toggle').disabled;
+        if (play.textContent!==$('toggle').textContent) play.textContent=$('toggle').textContent;
         $('seek').max=state.current?.duration_ms||1;
         if (!dragging) $('seek').value=pos;
         $('time').textContent=format(pos)+' / '+format(Number($('seek').max));
@@ -361,6 +448,7 @@ export function mount() {
         $('code').value=invitation.slice(9);
         history.replaceState(null,'',location.pathname+location.search);
         open();
+        $('join').focus();
     } else if(sessionStorage.getItem(key)) start({type:'RESUME_ROOM',room_id:sessionStorage.getItem(key)});
     return {active:()=>!!state, act, mode, select:selectSong, logout:()=>end(true),
         ended:()=>{if(!player.loading && state?.playing && audioPlayer.ended) act('ENDED');}};

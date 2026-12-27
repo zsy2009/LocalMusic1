@@ -12,8 +12,8 @@
 #tg-panel {
     position:fixed; z-index:11000; inset:16px 16px 100px auto; width:min(438px,calc(100vw - 32px));
     display:flex; flex-direction:column; gap:12px; padding:18px; border-radius:20px;
-    background:linear-gradient(145deg,#1d3127,#161819 30%); color:#f4f5f4;
-    border:1px solid #ffffff21; box-shadow:0 16px 60px #0009; font-size:14px; overflow:auto;
+    background:linear-gradient(150deg,#182820,#151819 34%,#141516); color:#f4f5f4;
+    border:1px solid #ffffff21; box-shadow:0 16px 60px #0009; font-size:14px; overflow:auto; overscroll-behavior:contain; color-scheme:dark; scrollbar-width:thin;
 }
 #tg-panel [hidden],#tg-panel[hidden],#tg-warn:empty {display:none!important}
 #tg-panel header,#tg-panel nav,#tg-panel footer,#tg-panel .tg-row,#tg-tools,#tg-panel form {
@@ -32,7 +32,67 @@
 #tg-panel input:not([type=checkbox]) {background:#121413; width:100%; cursor:text; padding:12px;}
 #tg-panel label {display:block; padding:12px 2px}
 #tg-panel select {margin-right:8px}
-#tg-home>button {width:100%; margin-top:10px}
+#tg-panel header>div {flex:1; min-width:0}
+#tg-panel header svg {color:#65e994; margin-right:3px}
+#tg-panel header button,#tg-panel #tg-recover {
+    font-size:13px; background:transparent; color:#c7d3cd; border:none; padding:9px 6px;
+}
+#tg-panel header button:hover,#tg-panel #tg-recover:hover {color:#79e99e; background:#ffffff09}
+#tg-panel #tg-hide {font-size:17px; width:34px}
+#tg-panel .tg-beta {
+    display:inline-block; vertical-align:3px; margin-left:7px; padding:3px 6px;
+    border-radius:6px; color:#86ebb0; background:#1ed7601c; font-size:11px; font-weight:600;
+}
+#tg-panel small {color:#adb8b2; overflow-wrap:anywhere}
+#tg-panel :focus-visible {outline:2px solid #66e798; outline-offset:-2px}
+#tg-panel button:disabled {cursor:default}
+#tg-panel button.primary:hover {background:#52e589}
+#tg-panel button.primary {transition:background .15s}
+#tg-panel .tg-create-box {
+    border:1px solid #ffffff12; border-radius:16px; padding:16px; background:#ffffff06;
+}
+#tg-panel h3 {font-size:16px; margin:22px 0 9px}
+#tg-panel .tg-create-box h3,#tg-panel #tg-guide h3 {margin:0 0 5px}
+#tg-panel #tg-create-options select {margin:15px 0 3px; width:100%}
+#tg-panel #tg-create-options label {font-size:13px; line-height:1.6}
+#tg-panel input[type=checkbox] {vertical-align:middle; height:16px; width:16px; margin-right:4px}
+#tg-panel .tg-join-row {display:flex; gap:8px}
+#tg-panel .tg-join-row button {flex:none}
+#tg-panel #tg-recover,#tg-create,#tg-back {width:100%; margin:6px 0}
+#tg-panel #tg-recover {margin-top:19px; border-top:1px solid #ffffff10; border-radius:0; padding-top:16px}
+#tg-panel #tg-guide:not([hidden]) ~ :is(#tg-home,#tg-room,#tg-footer,#tg-debug) {display:none!important}
+#tg-guide {overflow:auto; scrollbar-width:thin; outline:none!important; padding:2px 8px 5px 1px}
+#tg-guide h4 {color:#89edac; margin-bottom:5px}
+#tg-panel p {color:#c7d1cb; line-height:1.8; margin:5px 0 9px}
+#tg-panel nav {background:#ffffff08; padding:3px; border-radius:13px; gap:3px}
+#tg-panel nav button {background:none; border:none; color:#aeb5b1}
+#tg-panel nav button.primary {background:#1ed76021; color:#7beb9e; border-radius:10px}
+#tg-panel footer:empty {display:none}
+#tg-panel footer {border-top:1px solid #ffffff10; padding-top:12px}
+#tg-panel footer button:not(.primary) {background:transparent}
+#tg-panel footer button:nth-child(2) {color:#ffab9e}
+#tg-panel #tg-tools button {flex:1; white-space:nowrap; font-size:13px; padding:9px 4px}
+#tg-panel #tg-access {margin:0}
+#tg-panel #tg-warn {padding:8px 10px; background:#f2ae3512; border-radius:8px}
+#tg-panel #tg-warn.success {color:#82f4a6; background:#1ed76014}
+#tg-panel #tg-track {display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; column-gap:10px; background:linear-gradient(115deg,#254135,#21322e)}
+#tg-track small {overflow:hidden; text-overflow:ellipsis; white-space:nowrap; grid-column:1}
+#tg-panel #tg-play {grid-row:1/3; grid-column:2; font-size:13px}
+#tg-panel form button {white-space:nowrap}
+#tg-panel #tg-list .tg-row button {min-width:30px; min-height:32px}
+#tg-panel #tg-list .tg-row.marked {color:#9cf7b9}
+#tg-panel #tg-list .tg-row img {object-fit:cover}
+#tg-panel #tg-list input {scroll-margin-top:10px}
+#tg-panel #tg-list {overscroll-behavior:contain; overflow-wrap:anywhere}
+@media(max-width:370px) {
+    #tg-panel header svg {display:none}
+    #tg-panel .tg-beta {font-size:10px; margin-left:4px}
+    #tg-panel header {gap:3px; font-size:17px}
+    #tg-panel #tg-tools button {font-size:12px}
+    #tg-panel #tg-list .tg-row {gap:4px}
+    #tg-panel #tg-list .tg-row button {padding:5px}
+}
+
 #tg-room {min-height:190px; flex:1; display:flex; flex-direction:column; gap:10px}
 #tg-panel nav button,#tg-panel footer button {flex:1}
 #tg-list {overflow:auto; flex:1; min-height:70px; scrollbar-width:thin}
@@ -48,8 +108,11 @@
 @media(max-width:900px) {
     #player-bar .custom-controls {gap:4px}
     #player-bar #tg-launch {padding:0 7px; font-size:12px}
-    #tg-panel {inset:6px 6px 6px auto; width:min(460px,calc(100vw - 12px)); padding:14px}
+    #tg-panel {inset:max(6px,env(safe-area-inset-top)) 6px max(6px,env(safe-area-inset-bottom)) auto; width:min(460px,calc(100vw - 12px)); padding:14px}
     #player-bar.room-active #tg-bar {width:100%; order:1; gap:6px}
     #tg-panel nav button {padding:8px 5px}
+    #tg-panel input:not([type=checkbox]),#tg-panel select {font-size:16px}
     #tg-tools {flex-wrap:wrap}
+    #player-bar.room-active #tg-bar {flex:auto}
+    #tg-bar button {white-space:nowrap}
 }

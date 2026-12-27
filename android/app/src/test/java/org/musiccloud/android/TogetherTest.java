@@ -22,6 +22,33 @@ import static org.musiccloud.android.MusicCloudApi.json;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
 public class TogetherTest {
+    @Test public void helpOpensWithoutClosingRoomOrStartingNetwork() {
+        var app=org.robolectric.RuntimeEnvironment.getApplication();
+        shadowOf(app).declareComponentUnbindable(new android.content.ComponentName(app,PlaybackService.class));
+        var service=org.robolectric.Robolectric.buildService(PlaybackService.class).create();
+        try (var host=org.robolectric.Robolectric.buildActivity(MainActivity.class).setup()) {
+            TogetherPlayer player=PlaybackService.together();
+            player.wire=new TogetherWire(null,(r,l)->{throw new AssertionError("unexpected network");},player);
+            var panel=new TogetherDialog(host.get(),player,java.util.Map.of());
+            panel.show();
+            var dialog=(androidx.appcompat.app.AlertDialog)org.robolectric.shadows.ShadowDialog.getLatestDialog();
+            assertTrue(dialog.isShowing());
+            var help=dialog.getButton(android.content.DialogInterface.BUTTON_NEUTRAL);
+            assertEquals("玩法与规则",help.getText().toString());
+            help.performClick();
+            shadowOf(Looper.getMainLooper()).idle();
+            var guide=(androidx.appcompat.app.AlertDialog)org.robolectric.shadows.ShadowDialog.getLatestDialog();
+            assertNotSame(dialog,guide);
+            assertTrue(guide.isShowing());
+            guide.dismiss();
+            assertTrue(dialog.isShowing());
+            assertFalse(player.pending());
+            panel.close();
+        } finally {
+            service.destroy();
+        }
+    }
+
     @Test public void serviceOwnsMediaSessionAndReleasesTransport() {
         var service = org.robolectric.Robolectric.buildService(PlaybackService.class).create();
         try {
@@ -34,6 +61,18 @@ public class TogetherTest {
             service.destroy();
         }
         assertNull(PlaybackService.together());
+    }
+
+    @Test public void voteDisplayCountsOnlineAccountsAndRespectsRadio() {
+        var members=new org.json.JSONArray();
+        for(int i=1;i<=6;i++) members.put(json("user_id",i,"online",i<=4,"devices",2,
+                "role",i==1?"owner":i==2?"admin":"member"));
+        assertEquals(3,TogetherDialog.majority(members));
+        var state=json("members",members,"preset","radio");
+        assertTrue(TogetherDialog.canVote(state,1));
+        assertTrue(TogetherDialog.canVote(state,2));
+        assertFalse(TogetherDialog.canVote(state,3));
+        assertTrue(TogetherDialog.canVote(json("members",members,"preset","host"),3));
     }
 
     @Test public void filtersClockAndTracksPause() {

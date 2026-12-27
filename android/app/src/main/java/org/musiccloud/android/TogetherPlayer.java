@@ -233,7 +233,14 @@ final class TogetherPlayer extends ForwardingPlayer implements TogetherWire.Sink
                     case "NO_PERMISSION" -> "当前角色没有此权限";
                     case "ROOM_FULL" -> "房间已满";
                     case "STALE" -> "状态已变化，请重试";
-                    case "CHAT_LIMIT" -> "消息过于频繁";
+                    case "CHAT_LIMIT" -> "每 5 秒最多发送 4 条，请稍后再试";
+                    case "CHAT_DISABLED" -> "房主已关闭聊天";
+                    case "ALREADY_JOINED" -> "你已在其他房间，请选择恢复当前账号的房间";
+                    case "MEMBERSHIP_EXPIRED" -> "离线保留时间已过，请使用邀请重新加入";
+                    case "SONG_MISSING" -> "歌曲不可用，请换一首";
+                    case "QUEUE_LIMIT" -> "队列最多 200 首";
+                    case "UNAVAILABLE", "DISABLED" -> "一起听暂未开放，仍可使用个人播放";
+                    case "DISCONNECTED" -> "连接未恢复，已返回个人播放";
                     case "INVALID_INVITE", "ROOM_GONE" -> "邀请无效或房间已结束";
                     default -> "一起听暂时不可用 · " + code;
                 });
