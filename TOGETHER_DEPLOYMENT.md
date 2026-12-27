@@ -1,6 +1,10 @@
 # Together V1.0 部署与升级
 
-## 2.2.0 Beta 发布现场
+## 2.2.0 Beta 当前状态（2026-12-28 UTC+8）
+
+已上线。中继补丁已应用（原配置备份 `/var/backups/musiccloud-backup-hnqevffp/music.yuzusoft.cn.https.conf`），`together.disabled` 已移除，`v2.2.0` 已发布为 GitHub Latest，App 内清单已同步并完整下载校验。紧急停用见[回滚方案](TOGETHER_ROLLBACK.md)：重新创建空的 `backend/data/together.disabled` 即可，无需重启。以下为当时的执行步骤，保留作记录，不要重复执行。
+
+## 2.2.0 Beta 发布现场（历史）
 
 家庭监听器和 Web 静态文件已就绪。一起听因公网 Upgrade 未通过而保持停用。应用内及 GitHub 尚未发布 Beta。旧环境使用的 Windows 反向隧道只有端口转发权限。以下操作需要在已确认身份的中继管理会话执行。
 

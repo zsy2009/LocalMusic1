@@ -1,12 +1,21 @@
 # Together V1.0 开发进度
 
-当前集成分支为 `feature/together`。2.2.0 Beta 已包含 2.1.11，Web 静态资源和家庭 HTTPS 监听器已更新。公网 WSS 仍返回 404，`backend/data/together.disabled` 保持存在。GitHub 和 App 内仍为 2.1.11。
+当前集成分支为 `feature/together`。**2026-12-28（UTC+8）MusicCloud 2.2.0 Beta 已双渠道发布**：标签 `v2.2.0` 指向 `aaca648`，GitHub Latest 与 App 内清单均为 2.2.0（versionCode 35）。中继 Upgrade 补丁已由运维应用，公网 WSS 101 + AUTH_REQUIRED 通过，`backend/data/together.disabled` 已移除，Web 一起听对已登录用户开放。main 分支未改动，仍为 2.1.11 提交。
+
+## 2.2.0 Beta 上线记录（2026-12-28 UTC+8）
+
+1. 00:07 只读复核：HEAD `aaca648`，远端无 v2.2.0；归档 APK、清单、补丁摘要与交接一致；公网 WSS 404。
+2. 运维经阿里云命令助手应用 `enable_together.py`（备份 `/var/backups/musiccloud-backup-hnqevffp/`，新配置 SHA-256 `f00c0ca2…a1a2`），WSS 由 404 变为停用时的 403。详见归档 `RELAY_PRECHECK_426e9b70.md`。
+3. 隔离 worktree（`%LOCALAPPDATA%\MusicCloudAndroid\together-qa-220-20261228`，独立 venv，不连生产库）回归全部通过，见[测试报告](TOGETHER_TEST_REPORT.md)。
+4. 00:37 移除停用标记，`check_together()` 通过。00:41 受控测试账号公网冒烟：认证配置 enabled=true，两条连接 AUTH_SUCCESS，建房、邀请、加入、点歌、播放、暂停、暂停拖动、下一首、聊天、离开、解散全部同步，个人播放 Range 206 正常。
+5. 00:41–00:44 `publish_release.py --date 20261227 --wait 300` 成功。随后独立完整下载比对：本地、GitHub、App 内三方大小 8757152、SHA-256 `babf8ee4…69fc` 一致；Release 标题 “MusicCloud 2.2.0 Beta”，非 prerelease，为 Latest。
+6. 仍未验证：真实手机覆盖升级与后台播放、Web↔Android 公网实机互通、两个不同账号的公网互通、连续 2 小时真实网络误差。
 
 ## 2.2.0 Beta
 
 1. 已验证本机 HTTPS、SQL Server 三张表所需字段（零行查询）、公网就绪接口 200、未登录配置接口 401。部署时跳过建表逻辑，启动后已移除临时标记。只重启了 8444 对应的 Uvicorn 子进程，原启动器自动恢复隧道。
-2. 主机认证门槛生效，公网 WSS 仍被作为普通 HTTP 请求处理。需要受信任的中继管理会话应用 [Upgrade 补丁](deployment/public/enable_together.py)。客户端使用的 SSH 反向隧道无 shell。后续验证顺序见[部署说明](TOGETHER_DEPLOYMENT.md)。
-3. 本地已构建和校验签名包，尚未打远程标签或发布。需确认是否在现有 Latest 渠道向全体用户提供可选 Beta 更新。实际手机和公网连续播放仍待验收。
+2. （历史）当时公网 WSS 仍被作为普通 HTTP 请求处理，需中继管理会话应用 [Upgrade 补丁](deployment/public/enable_together.py)。已于 2026-12-28 完成，见上。
+3. （历史）当时本地已构建和校验签名包，尚未发布。已于 2026-12-28 按用户确认的全量双渠道范围发布。
 
 ## M1 至 M7 历史记录
 

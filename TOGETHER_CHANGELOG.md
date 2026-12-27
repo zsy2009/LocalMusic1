@@ -6,6 +6,7 @@
 - `7fe6f8c` Android 版本码 35，兼容现有三段数字版本校验，产品界面标注 Beta。两端新增玩法与规则、按权限显示的操作、投票门槛与创建引导。
 - `e086de5` 家庭 HTTPS 进程支持仅更新程序，提供 Nginx 配置差异预览、备份和出错回滚。
 - 发布脚本增加 2.2.0 的公网 WSS 握手和身份认证检查。App 内同步完成后完整下载并比对 APK 大小及 SHA-256。
+- 2026-12-28（UTC+8）以 `aaca648` 打标签 `v2.2.0`，GitHub Latest 与 App 内双渠道发布，APK SHA-256 `babf8ee4499fa6a4a16562895c65a731a34fbbc81749f5eb0a107e1ad11b69fc`。中继 Upgrade 补丁已应用，Web 一起听已开启。
 - 具体进展见 [当前状态](TOGETHER_PROGRESS.md)。
 
 ## 初始候选版本

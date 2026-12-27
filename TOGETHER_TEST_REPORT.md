@@ -1,5 +1,22 @@
 # Together V1.0 本地验收报告
 
+## 2.2.0 Beta 上线验证（2026-12-28 UTC+8）
+
+|环节|结果|环境|
+|---|---|---|
+|后端隔离单测|34/34 通过|隔离 worktree，独立 Python 3.12 venv，未连接生产库|
+|负载与长时模拟|2/5/10 人三房 17 连接，回环广播中位 5.60 ms、最大 36.43 ms；2200 次加入退出；两小时加速时间线无累计漂移|本机回环（模拟）|
+|客户端同步模拟|600 ppm 漂移两小时，峰值 100.3 ms，重定位 1 次|Node 虚拟时间线（模拟）|
+|双 Chrome|桌面 1320 px 与窄屏 390 px 布局、播放、中途加入、聊天转义、下一首、暂停、暂停拖动、刷新恢复、离开与恢复 PASS；单次时间线差 112 ms|Playwright + 临时站点，FFmpeg 7.1|
+|跨端|Chrome + 两个 Java 协议客户端：NEXT、SEEK、重连、聊天、RESUME PASS|Robolectric + OkHttp|
+|Android 单测与构建|37 tests，0 failures，0 errors，0 skipped；`:app:assembleDebug` 与 `:app:assembleRelease` 均成功|JDK 17，Gradle 8.13 离线|
+|候选包|`--prepare-only` 通过；签名与线上 2.1.11 同一证书；dex 主机为 music.yuzusoft.cn；重建清单与归档一致|本地|
+|公网 WSS|功能开启后 HTTP 101，未认证 PING 收到 ERROR/AUTH_REQUIRED|公网|
+|公网受控账号与线上 Web UI|同一测试账号两条连接（浏览器 Origin / 原生无 Origin）AUTH_SUCCESS 约 62 ms，连接 ID 不同；建房、24 h 邀请、加入、点歌、播放、暂停、暂停拖动、下一首、聊天、单设备离开、解散，两端 seq 一致；个人播放 Range 206；真实 Chrome 登录线上站点验证底部入口、2.2.0 Beta 标识、1320/390 px 无横向溢出、玩法与规则打开返回、空房创建、暂时离开/重新同步与解散零报错|公网协议 + 真实 Chrome|
+|双渠道下载|GitHub 附件与 App 内 `/api/android/updates/{sha256}/{filename}` 完整下载，大小与 SHA-256 与本地签名包三方一致|公网|
+
+未验证（不得记为通过）：两个不同账号的公网互通、Web/Android 公网实机播放、手机从 2.1.11 覆盖升级、锁屏/蓝牙/来电/切网、连续 2 小时真实网络误差及资源指标。
+
 ## 2.2.0 Beta 增量验证
 
 - 项目运行时依赖的后端隔离测试 34/34 通过。Android Debug 和 Release 均构建成功，Release 已校验签名。Android 在跨端环境通过 37/37，零跳过。新增 2.1.11 主题恢复、投票显示及规则入口测试。Robolectric 的 Activity 重建测试与滚动动画用例同进程时可复现两个失败，分测试类隔离 JVM 后全量通过，保留滚动中间状态及终点断言。
