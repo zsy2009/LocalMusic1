@@ -30,8 +30,13 @@ final class TogetherWire {
     private static final OkHttpClient CLIENT = new OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS)
             .followRedirects(false).followSslRedirects(false).pingInterval(18, TimeUnit.SECONDS).build();
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final MusicCloudApi api;
-    private final MusicCloudApi.Account owner;
+    interface Credentials {
+        long userId();
+        String token() throws IOException;
+        void refresh(String expired) throws IOException;
+    }
+    private final Credentials credentials;
+    private final WebSocket.Factory sockets;
     private final Sink sink;
     final TogetherClock clock = new TogetherClock();
     private WebSocket socket;
@@ -44,8 +49,16 @@ final class TogetherWire {
     int retries;
 
     TogetherWire(MusicCloudApi api, MusicCloudApi.Account owner, Sink sink) {
-        this.api = api;
-        this.owner = owner;
+        this(new Credentials() {
+            public long userId() { return owner.userId; }
+            public String token() throws IOException { return api.togetherToken(owner); }
+            public void refresh(String expired) throws IOException { api.refreshTogether(owner, expired); }
+        }, CLIENT, sink);
+    }
+
+    TogetherWire(Credentials credentials, WebSocket.Factory sockets, Sink sink) {
+        this.credentials = credentials;
+        this.sockets = sockets;
         this.sink = sink;
     }
 
@@ -76,12 +89,12 @@ final class TogetherWire {
         status = attempts == 0 ? "连接中" : "正在重连";
         sink.changed();
         Request request = new Request.Builder().url(MusicCloudEndpoint.ORIGIN + "/api/ws").build();
-        socket = CLIENT.newWebSocket(request, new WebSocketListener() {
+        socket = sockets.newWebSocket(request, new WebSocketListener() {
             @Override public void onOpen(WebSocket ws, Response response) {
                 main.post(() -> {
                     if (ws != socket) return;
                     try {
-                        access = api.togetherToken(owner);
+                        access = credentials.token();
                         ws.send(json("type","AUTH","access_token",access).toString());
                     } catch (IOException e) { fail("INVALID_TOKEN"); }
                 });
@@ -160,7 +173,7 @@ final class TogetherWire {
         long server = message.optLong("server_time_ms");
         switch (message.optString("type")) {
             case "AUTH_SUCCESS" -> {
-                if (message.optLong("user_id") != owner.userId) { fail("INVALID_TOKEN"); return; }
+                if (message.optLong("user_id") != credentials.userId()) { fail("INVALID_TOKEN"); return; }
                 clock.seed(server, now);
                 lastPong = now;
                 ready = true;
@@ -188,7 +201,7 @@ final class TogetherWire {
                     int expected = generation;
                     new Thread(() -> {
                         try {
-                            api.refreshTogether(owner, expired);
+                            credentials.refresh(expired);
                             main.post(() -> { if (expected == generation) connect(); });
                         } catch (IOException failure) {
                             main.post(() -> { if (expected == generation) fail(code); });

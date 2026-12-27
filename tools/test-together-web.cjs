@@ -19,6 +19,26 @@ const origin = process.argv[2];
             await page.locator('#tg-launch').click();
             return page;
         }
+        if (process.env.TOGETHER_BRIDGE) {
+            const page=await client('carol',1320);
+            await page.locator('#tg-create-options select').selectOption('shared');
+            await page.locator('#tg-create-options input').check();
+            await page.locator('#tg-create').click();
+            await page.getByText('复制邀请',{exact:true}).click();
+            await page.waitForFunction(()=>document.querySelector('#tg-warn').textContent.includes('已复制'));
+            const url=await page.evaluate(()=>navigator.clipboard.readText());
+            require('fs').writeFileSync(process.env.TOGETHER_BRIDGE,url.split('#together=')[1]);
+            await page.getByText('聊天',{exact:true}).click();
+            await page.locator('#tg-list').getByText('JVM_OK').waitFor({timeout:240000});
+            assert.equal(await page.locator('#tg-track strong').textContent(),'Track 2');
+            await page.waitForFunction(()=>Math.abs(document.querySelector('audio').currentTime-18.4)<0.3);
+            await page.click('#tg-toggle');
+            await page.waitForFunction(()=>!document.querySelector('audio').paused);
+            await page.waitForTimeout(1000);
+            assert.deepEqual(errors,[]);
+            console.log('PASS: Chrome saw two Android protocol clients, NEXT, SEEK, reconnect, chat and sent RESUME');
+            return;
+        }
         const a=await client('alice',1320);
         const b=await client('bob',390);
         await a.locator('#tg-create-options input').check();

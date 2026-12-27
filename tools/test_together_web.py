@@ -23,6 +23,7 @@ from together import Together
 from test_together import TestDatabase
 
 db = TestDatabase()
+db.users["carol"] = (9, "carol", "User", True)
 app = FastAPI()
 api = Together(db.connect, lambda *args: None, lambda c, u, s: {"UserID":db.users[u][0]}, decode_token)
 api._catalog = lambda ids: {i: 45000 for i in ids}
@@ -76,7 +77,28 @@ if __name__ == "__main__":
                 if server.started:
                     break
                 time.sleep(.025)
-            subprocess.run(["node", str(root/"tools/test-together-web.cjs"), origin], check=True, timeout=90)
+            chrome = ["node", str(root/"tools/test-together-web.cjs"), origin]
+            if "--android" not in sys.argv:
+                subprocess.run(chrome, check=True, timeout=90)
+            else:
+                bridge = Path(folder)/"test.invite"
+                with subprocess.Popen(chrome, env=dict(os.environ, TOGETHER_BRIDGE=str(bridge))) as host:
+                    try:
+                        for _ in range(400):
+                            if bridge.is_file() and bridge.stat().st_size:
+                                break
+                            if host.poll() is not None:
+                                raise RuntimeError("Web fixture exited")
+                            time.sleep(.1)
+                        env = dict(os.environ, TOGETHER_TEST_ORIGIN=origin, TOGETHER_TEST_INVITE=bridge.read_text())
+                        subprocess.run([os.environ["TOGETHER_GRADLE"], "--offline", ":app:testDebugUnitTest",
+                                        "--rerun", "--tests", "*.TogetherTest"], env=env,
+                                       cwd=root/"android", check=True, timeout=220)
+                        if host.wait(timeout=30):
+                            raise RuntimeError("Web interop check failed")
+                    finally:
+                        if host.poll() is None:
+                            host.terminate()
         finally:
             server.should_exit = True
             thread.join(timeout=5)

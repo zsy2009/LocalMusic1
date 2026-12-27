@@ -10,3 +10,4 @@
 | M1-03/M1-05 | 心跳 RTT、重连、单调时间和动态调速模拟通过。统一入口与 Nginx 模板已准备，未更改线上服务。 |
 | M1-04/M2-02/M2-03/M2-04/M5-01 | Web 侧栏、调试面板、播放器适配与恢复。双 Chrome 上下文桌面和窄屏联调通过，单次本机采样差 136 ms，使用临时 WAV。 |
 | M3/M5-02 | Android 服务、MediaSession、焦点处理与原生房间界面。Debug 构建成功，原有 30 项 Android 单测通过；实机待验证。 |
+| M6-01 | 本机跨端协议联调通过。Chrome 和两个运行 Android TogetherWire 的 Robolectric/OkHttp 客户端验证切歌、拖动、消息、重连和继续播放。 |
