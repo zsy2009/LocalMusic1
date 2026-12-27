@@ -75,6 +75,20 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
     private final Runnable searchDelay = () -> { searchPending = false; renderLibrary(true); };
     private final Runnable accountChanged = () -> main.post(this::checkAccount);
     private final Map<Long, MusicCatalog.Song> byId = new HashMap<>();
+    private TogetherDialog roomDialog;
+    private TogetherPlayer room() {
+        TogetherPlayer p = PlaybackService.together();
+        return p != null && p.active() ? p : null;
+    }
+    private void together() {
+        TogetherPlayer p = PlaybackService.together();
+        if (p == null || !libraryLoaded || account == null) { player.connect(); notify("请等待曲库和播放器就绪"); return; }
+        p.bind(api, account, byId);
+        if (p.wire == null) return;
+        if (roomDialog != null) roomDialog.close();
+        roomDialog = new TogetherDialog(this, p, byId);
+        roomDialog.show();
+    }
     private final Map<Long, MusicCatalog.Song> liked = new LinkedHashMap<>();
     private final Set<Long> changingLikes = new HashSet<>();
     private final Set<Long> selectedSongs = new HashSet<>();
@@ -282,6 +296,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
     }
 
     @Override protected void onDestroy() {
+        if (roomDialog != null) roomDialog.close();
         updates.close();
         api.unwatchAccount(accountChanged);
         network.close();
@@ -432,6 +447,8 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         toolbar.setTitle(R.string.app_name);
         toolbar.setTitleTextAppearance(this, com.google.android.material.R.style.TextAppearance_Material3_TitleMedium);
         toolbar.setTitleTextColor(ui.color(R.color.music_on_surface));
+        toolbar.getMenu().add("一起听").setOnMenuItemClickListener(item -> { together(); return true; })
+                .setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_IF_ROOM);
         toolbar.getMenu().add(R.string.refresh).setIcon(R.drawable.ic_refresh)
                 .setOnMenuItemClickListener(item -> { refreshVisible(); return true; })
                 .setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_IF_ROOM);
@@ -979,6 +996,12 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         MusicCatalog.Song song = row.song();
         PopupMenu menu = new PopupMenu(this, anchor);
         action(menu, "选择歌曲", () -> select(row));
+        TogetherPlayer p = room();
+        if (p != null) {
+            if (p.can("add")) action(menu,"一起听 · 点歌", () -> p.command("ADD","song_id",song.id()));
+            if (p.can("manage")) action(menu,"一起听 · 下一首", () -> p.command("PLAY_NEXT","song_id",song.id()));
+            if (p.can("skip")) action(menu,"一起听 · 立即播放", () -> p.command("PLAY","song_id",song.id()));
+        }
         action(menu, "下载歌曲", () -> downloads.single(song, preferredQuality()));
         action(menu, liked.containsKey(song.id()) ? "取消喜欢" : "喜欢", () -> toggleFavorite(song));
         action(menu, "加入歌单", () -> extras.addToPlaylist(song));
@@ -1001,6 +1024,11 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
     }
 
     private void playSelection(List<MusicCatalog.Song> queue, long id, boolean play) {
+        TogetherPlayer p = room();
+        if (p != null) {
+            if (play) p.command(p.can("skip") ? "PLAY" : "ADD","song_id",id);
+            return;
+        }
         int index = 0;
         while (index < queue.size() && queue.get(index).id() != id) index++;
         if (index == queue.size()) return;
@@ -1035,7 +1063,13 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
 
     private void maybeRestore() {
         MediaController controller = player.controller();
-        if (restoreAttempted || !libraryLoaded || controller == null || profile == null) return;
+        if (!libraryLoaded || controller == null || profile == null) return;
+        TogetherPlayer p = PlaybackService.together();
+        if (p != null) {
+            p.bind(api, account, byId);
+            if (p.pending()) { restoreAttempted = true; return; }
+        }
+        if (restoreAttempted) return;
         restoreAttempted = true;
         restorePlayback(controller.getCurrentMediaItem());
     }
@@ -1224,7 +1258,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         var failure = controller.getPlayerError();
         String status = failure != null ? playbackError(failure) : controller.getPlaybackState() == Player.STATE_BUFFERING ? "正在缓冲…" : "";
         playback.controls(controller.getPlayWhenReady() && failure == null && controller.getPlaybackState() != Player.STATE_ENDED,
-                controller.getMediaItemCount() > 1, playerMode, current != null && liked.containsKey(current.id()),
+                room() != null || controller.getMediaItemCount() > 1, playerMode, current != null && liked.containsKey(current.id()),
                 quality.isEmpty() ? "" : qualityInfo.label(quality), status);
     }
 
@@ -1280,11 +1314,19 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         player.command(PlaybackService.SPECTRUM, Bundle.EMPTY, result -> { });
     }
 
-    @Override public void toggle() { player.toggle(); }
-    @Override public void skip(boolean next) { player.skip(next); }
-    @Override public void seek(long position) { player.seek(position); }
+    @Override public void toggle() {
+        TogetherPlayer p = room();
+        if (p == null) player.toggle(); else p.setPlayWhenReady(!p.getPlayWhenReady());
+    }
+    @Override public void skip(boolean next) {
+        if (room() != null) room().command(next ? "NEXT" : "PREVIOUS"); else player.skip(next);
+    }
+    @Override public void seek(long position) {
+        if (room() != null) room().seekTo(position); else player.seek(position);
+    }
 
     @Override public void mode() {
+        if (room() != null) { together(); return; }
         playerMode = (playerMode + 1) % 3;
         prefs.edit().putInt("mode", playerMode).apply();
         player.mode(playerMode);
@@ -1311,6 +1353,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         if (current == null) return;
         MusicCatalog.Song song = current;
         PopupMenu menu = new PopupMenu(this, anchor);
+        action(menu, "一起听", this::together);
         if (playback.lyricsVisible()) {
             int sequence = lyricRequest;
             menu.getMenu().add("复制歌词")
@@ -1395,6 +1438,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         int selected = 2;
         for (int i = 0; i < values.length; i++) if (values[i] == speed) selected = i;
         ui.dialog("播放速度").setSingleChoiceItems(labels, selected, (dialog, index) -> {
+            if (room() != null) { room().command("RATE","playback_rate",values[index]); dialog.dismiss(); return; }
             speed = values[index];
             prefs.edit().putFloat("speed", speed).apply();
             if (player.controller() != null) player.controller().setPlaybackSpeed(speed);
@@ -1403,6 +1447,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
     }
 
     @Override public void queue() {
+        if (room() != null) { together(); return; }
         MediaController controller = player.controller();
         if (controller == null || current == null) return;
         String[] labels = new String[controller.getMediaItemCount()];
@@ -1594,6 +1639,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         home = null;
         library = null;
         playback = null;
+        if (roomDialog != null) { roomDialog.close(); roomDialog = null; }
         settings = null;
         extras = null;
         songs = Collections.emptyList();

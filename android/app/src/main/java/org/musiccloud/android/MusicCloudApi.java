@@ -58,6 +58,16 @@ final class MusicCloudApi {
     }
 
     Account activeAccount() { return account; }
+
+    String togetherToken(Account owner) throws SessionExpired {
+        if (owner == null || owner != account) throw new SessionExpired();
+        return owner.tokens.access;
+    }
+
+    void refreshTogether(Account owner, String expired) throws IOException {
+        Tokens credentials = owner.tokens;
+        if (credentials.access.equals(expired)) refresh(owner, credentials);
+    }
     boolean canRestore() { return account != null || store.hasSession(); }
     void watchAccount(Runnable listener) { accountListeners.add(listener); }
     void unwatchAccount(Runnable listener) { accountListeners.remove(listener); }

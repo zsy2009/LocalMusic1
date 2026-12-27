@@ -69,6 +69,12 @@ public final class PlaybackService extends MediaSessionService {
     private PlaybackArtwork artwork;
     private NetworkChanges networkChanges;
     private ExoPlayer player;
+    private TogetherPlayer together;
+
+    @MainThread static TogetherPlayer together() {
+        PlaybackService service = running.get();
+        return service == null || service.session == null ? null : service.together;
+    }
     private MediaSession session;
     private MusicCloudApi.Account account;
     private String lastPlayed = "";
@@ -127,7 +133,8 @@ public final class PlaybackService extends MediaSessionService {
                 .build();
         Intent openApp = new Intent(this, MainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        session = new MediaSession.Builder(this, player)
+        together = new TogetherPlayer(this, player);
+        session = new MediaSession.Builder(this, together)
                 .setCallback(new Controls())
                 .setSessionActivity(PendingIntent.getActivity(this, 0, openApp,
                         PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE))
@@ -154,6 +161,7 @@ public final class PlaybackService extends MediaSessionService {
                 }
                 if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) reportedStats = false;
                 main.removeCallbacks(recordStats);
+                if (together.active()) return;
                 MediaItem item = state.getCurrentMediaItem();
                 if (item != null && events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) {
                     PlaybackSource.remember(getSharedPreferences("native_preferences", MODE_PRIVATE), item);
@@ -182,6 +190,7 @@ public final class PlaybackService extends MediaSessionService {
         });
         networkChanges = new NetworkChanges(this, main, () -> {
             transport.networkChanged();
+            if (together.wire != null) together.wire.networkChanged();
             artwork.networkAvailable();
             if (!player.getPlayWhenReady() || !canRetry(player.getPlayerError())) return;
             main.removeCallbacks(resumeStream);
@@ -280,6 +289,7 @@ public final class PlaybackService extends MediaSessionService {
         player.pause();
         player.stop();
         player.clearMediaItems();
+        together.disconnect(true);
         account = next;
         transport.authorize(next);
         observedQualities.clear();
@@ -379,6 +389,7 @@ public final class PlaybackService extends MediaSessionService {
 
     private void releasePlayback() {
         if (session == null) return;
+        together.disconnect(false);
         api.unwatchAccount(accountChanged);
         networkChanges.close();
         main.removeCallbacksAndMessages(null);
