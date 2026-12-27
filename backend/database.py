@@ -42,8 +42,10 @@ _SQLALCHEMY_URL = (
 # Raw pyodbc (existing route code)
 # ═══════════════════════════════════════════════════════════════════
 
-def get_db_connection():
-    """Return a raw pyodbc connection to MusicCloudDB."""
+def get_db_connection(*, login_timeout: int | None = None):
+    """Return a raw pyodbc connection, optionally bounding the ODBC login wait."""
+    if login_timeout is not None:
+        return pyodbc.connect(_CONNECTION_STRING, timeout=login_timeout)
     return pyodbc.connect(_CONNECTION_STRING)
 
 

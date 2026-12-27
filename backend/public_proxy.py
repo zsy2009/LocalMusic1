@@ -20,20 +20,28 @@ class PublicProxyHeaders:
             self.token = hmac.new(relay_token, b"musiccloud-public-proxy-v1", "sha256").hexdigest().encode("ascii")
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http":
+        if scope["type"] not in {"http", "websocket"}:
             await self.app(scope, receive, send)
             return
 
+        async def deny(message, status):
+            if scope["type"] == "websocket":
+                # Deny the upgrade before accepting the socket.
+                await send({"type": "websocket.close", "code": 1008})
+            else:
+                await PlainTextResponse(message, status_code=status)(scope, receive, send)
+
         headers = Headers(scope=scope)
         tokens = headers.getlist("x-musiccloud-proxy-token")
-        if not tokens:
+        # Legacy direct HTTP requests still work. The public WS listener is proxy-only.
+        if not tokens and not (scope["type"] == "websocket" and self.token):
             await self.app(scope, receive, send)
             return
 
         if (not self.token or len(tokens) != 1 or not scope.get("client")
                 or scope["client"][0] not in {"127.0.0.1", "::1"}
                 or not hmac.compare_digest(tokens[0].encode("latin-1"), self.token)):
-            await PlainTextResponse("Untrusted MusicCloud proxy", status_code=403)(scope, receive, send)
+            await deny("Untrusted MusicCloud proxy", 403)
             return
 
         addresses = headers.getlist("x-real-ip")
@@ -42,7 +50,7 @@ class PublicProxyHeaders:
                 raise ValueError("Expected one client address")
             client_ip = str(ip_address(addresses[0]))
         except ValueError:
-            await PlainTextResponse("Invalid client address", status_code=400)(scope, receive, send)
+            await deny("Invalid client address", 400)
             return
 
         forwarded_scope = {**scope, "client": (client_ip, 0), "headers": [

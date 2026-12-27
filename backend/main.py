@@ -59,6 +59,7 @@ from audio_quality import audio_info, available_qualities, media_tool, playback_
 from lyrics import get_or_fetch_lyrics
 from lyric_translation import LyricsChanged, translation_info
 from public_proxy import PublicProxyHeaders
+from together import Together
 from scanner import scan_and_sync
 from song_collections import MEMBERSHIP_ORDER, add_collection_columns, lock_collection, mutate_collection
 from auth import (
@@ -3976,6 +3977,8 @@ def stream_song(
 
 # ── Mount frontend static site (must be last to avoid shadowing /api) ─
 app.include_router(android_router(get_current_user, require_admin))
+app.state.together = Together(get_db_connection, fetch_active_ban, load_auth_user, decode_token)
+app.include_router(app.state.together.router)
 app.mount("/", StaticFiles(directory=FRONTEND_DIR, html=True), name="frontend")
 
 if __name__ == "__main__":
