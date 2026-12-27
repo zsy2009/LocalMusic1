@@ -1,7 +1,9 @@
 """Single-event-loop room state. All mutations and publication are synchronous."""
 import hmac
 import secrets
-import time
+from .playback import Playback, PRESETS
+from .validation import Denied, number, require, text
+from .protocol import now_ms
 from collections import deque
 from dataclasses import dataclass, field
 
@@ -17,32 +19,6 @@ class Policy:
     chat_limit: int = 40
     room_limit: int = 500
 
-
-class Denied(Exception):
-    """A recoverable business error. The connection remains usable."""
-
-
-def require(condition, code="BAD_REQUEST"):
-    if not condition:
-        raise Denied(code)
-
-
-def number(value, low=1, high=2_147_483_647):
-    require(type(value) is int and low <= value <= high)
-    return value
-
-
-def text(value, limit=80):
-    require(isinstance(value, str) and 0 < len(value.strip()) <= limit)
-    try:
-        value.encode("utf-8")
-    except UnicodeError:
-        raise Denied("BAD_REQUEST") from None
-    return value.strip()
-
-
-def now_ms():
-    return time.time_ns() // 1_000_000
 
 
 @dataclass
@@ -67,6 +43,10 @@ class Room:
         self.empty_since = None
         self.seq = 0
         self.events = deque(maxlen=policy.chat_limit)
+        self.player = Playback(now)
+        self.preset = "host"
+        self.rights = set(PRESETS[self.preset])
+        self.chat = True
         self.rotate(now)
 
     def rotate(self, now):
@@ -82,6 +62,7 @@ class Room:
 
     def snapshot(self, now):
         return dict(room_id=self.id, owner_id=self.owner, created_at_ms=self.created,
+                    **self.player.state(now), rights=sorted(self.rights), preset=self.preset, chat=self.chat,
                     seq=self.seq, capacity=self.policy.capacity, events=list(self.events),
                     members=[dict(user_id=m.uid, name=m.name, avatar=m.avatar, role=self.role(m.uid),
                                   online=bool(m.devices), devices=len(m.devices))
@@ -89,6 +70,7 @@ class Room:
 
     def remove(self, uid, now):
         old = self.members.pop(uid)
+        self.player.votes.discard(uid)
         self.event(now, "LEFT", old)
         if not self.members:
             self.empty_since = now
@@ -144,7 +126,7 @@ class Hub:
     def sweep(self):
         now = self.clock()
         for room in tuple(self.rooms.values()):
-            changed = False
+            changed = bool(room.members) and room.player.tick(now)
             for uid, m in tuple(room.members.items()):
                 if not m.devices and now >= m.until:
                     self.remove(room, uid, now, "OFFLINE")
@@ -161,6 +143,10 @@ class Hub:
             require(not existing, "ALREADY_JOINED")
             require(len(self.rooms) < self.policy.room_limit, "ROOM_LIMIT")
             room = Room(uid, now, self.policy)
+            preset = text(msg.get("preset", "host"))
+            require(preset in PRESETS)
+            room.preset, room.rights = preset, set(PRESETS[preset])
+            room.player.configure(msg, uid, profile[0], catalog, self.policy.queue_limit, now)
             self.rooms[room.id] = room
         else:
             room = self.rooms.get(text(msg.get("room_id")))
@@ -186,6 +172,7 @@ class Hub:
 
     def command(self, device, uid, profile, msg, catalog=None):
         op = text(msg.get("type"), 32)
+        require(op == msg["type"])
         now = self.clock()
         if op in ("CREATE", "JOIN", "RESUME_ROOM"):
             self.sweep()
@@ -226,8 +213,33 @@ class Hub:
             else:
                 require(isinstance(msg.get("enabled"), bool))
                 other.admin = msg["enabled"]
+        elif op == "SETTINGS":
+            require(owner, "NO_PERMISSION")
+            preset = text(msg.get("preset", room.preset))
+            require(preset in PRESETS and type(msg.get("chat", True)) is bool)
+            rights = msg.get("rights", list(PRESETS[preset]))
+            require(isinstance(rights, list) and all(type(r) is str and r in PRESETS["shared"] for r in rights))
+            room.preset, room.rights = preset, set(rights)
+            room.chat = msg.get("chat", room.chat)
+        elif op in ("CHAT", "EMOJI"):
+            require(room.chat, "CHAT_DISABLED")
+            content = text(msg.get("text"), 12 if op == "EMOJI" else 240)
+            while member.chat_times and now - member.chat_times[0] >= 5000:
+                member.chat_times.popleft()
+            require(len(member.chat_times) < 4, "CHAT_LIMIT")
+            member.chat_times.append(now)
+            room.event(now, op, member, content)
+        elif op == "DELETE_MESSAGE":
+            event = next((e for e in room.events if e["id"] == msg.get("id")), None)
+            require(event and event["kind"] in ("CHAT", "EMOJI"), "BAD_TARGET")
+            require(owner or member.admin or event["user_id"] == uid, "NO_PERMISSION")
+            room.events.remove(event)
         else:
-            raise Denied("UNKNOWN_COMMAND")
+            rights = PRESETS["shared"] if owner or member.admin else room.rights
+            online = {m.uid for m in room.members.values() if m.devices}
+            room.player.operate(msg, member, rights, catalog, self.policy.queue_limit, online, now)
+            if op in ("ADD", "PLAY", "PLAY_NEXT"):
+                room.event(now, "REQUEST", member, str(msg["song_id"]))
         member.requests.append(key)
         if op not in ("INVITE", "ROTATE_INVITE"):
             self.publish(room, now)

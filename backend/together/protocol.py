@@ -7,6 +7,13 @@ import time
 from fastapi import WebSocket, WebSocketDisconnect
 
 
+_epoch = time.time_ns() - time.monotonic_ns()
+
+
+def now_ms():
+    return (_epoch + time.monotonic_ns()) // 1_000_000
+
+
 class Failure(Exception):
     def __init__(self, code: str, close_code: int):
         super().__init__(code)
@@ -34,7 +41,7 @@ async def receive(socket: WebSocket) -> dict:
 
 async def send(socket: WebSocket, kind: str, **fields):
     async with asyncio.timeout(5):
-        await socket.send_json({"type": kind, "server_time_ms": time.time_ns() // 1_000_000, **fields})
+        await socket.send_json({"type": kind, "server_time_ms": now_ms(), **fields})
 
 
 async def reject(socket: WebSocket, failure: Failure):

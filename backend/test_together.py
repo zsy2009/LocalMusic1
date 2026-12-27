@@ -159,6 +159,29 @@ class TogetherTests(unittest.IsolatedAsyncioTestCase):
             while self.registry.total != count:
                 await asyncio.sleep(0.01)
 
+    async def test_room_socket_flow(self):
+        self.enterContext(patch.object(self.service, "_catalog", lambda ids: {i: 120000 for i in ids}))
+        async with self.client() as a, self.client() as b:
+            await self.authorized(a)
+            await self.authorized(b, "bob")
+            await a.send(json.dumps(dict(type="CREATE", songs=[1, 2], playing=True, preset="shared")))
+            state = (await self.read(a))["state"]
+            rid = state["room_id"]
+            await a.send(json.dumps(dict(type="INVITE", room_id=rid, request_id="invite")))
+            invite = (await self.read(a))["invite"]
+            await b.send(json.dumps(dict(type="JOIN", room_id=rid, invite=invite)))
+            self.assertEqual((await self.read(a))["state"], (await self.read(b))["state"])
+            skip = dict(type="NEXT", revision=state["revision"], room_id=rid, request_id="skip")
+            await asyncio.gather(*(ws.send(json.dumps(skip)) for ws in (a, b)))
+            self.assertEqual((await self.read(a))["state"]["song_id"], 2)
+            self.assertEqual((await self.read(b))["state"]["song_id"], 2)
+            self.assertEqual(self.service.hub.rooms[rid].player.revision, 2)
+            await a.send(json.dumps(dict(type="CLOSE", room_id=rid, request_id="end")))
+            async with asyncio.timeout(2):
+                while (await self.read(a))["type"] != "LEFT":
+                    pass
+            self.assertNotIn(rid, self.service.hub.rooms)
+
     async def test_auth_and_heartbeat(self):
         async with self.client() as ws:
             cid = await self.authorized(ws)

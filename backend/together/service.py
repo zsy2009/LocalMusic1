@@ -13,6 +13,7 @@ from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from .connections import Connections
 from .protocol import Failure, receive, reject, send
 from .rooms import Denied, Hub
+from .playback import song_ids
 
 log = logging.getLogger(__name__)
 
@@ -171,6 +172,15 @@ class Together:
                 raise Failure("SLOW_CLIENT", 1013)
             await send(socket, kind, **fields)
 
+    def _catalog(self, ids):
+        with closing(self.connect(login_timeout=self.limits.db_timeout)) as conn:
+            conn.timeout = self.limits.db_timeout
+            with closing(conn.cursor()) as cursor:
+                slots = ",".join("?" for _ in ids)
+                cursor.execute(f"SELECT SongID, Duration FROM Songs WHERE SongID IN ({slots})", tuple(ids))
+                return {int(sid): int(seconds * 1000) for sid, seconds in cursor.fetchall()
+                        if seconds and seconds > 0}
+
     def _tick(self):
         self.timer = None
         try:
@@ -223,7 +233,23 @@ class Together:
                 raise Failure("INVALID_MESSAGE", 4400)
             else:
                 try:
-                    self.hub.command(device, user_id, profile, message)
+                    ids = song_ids(message, self.hub.policy.queue_limit)
+                    catalog = None
+                    if ids:
+                        if message["type"] != "CREATE" and device not in self.hub.devices:
+                            raise Denied("NOT_IN_ROOM")
+                        try:
+                            async with asyncio.timeout(self.limits.db_timeout):
+                                catalog = await asyncio.to_thread(self._catalog, ids)
+                        except Exception as exc:
+                            log.warning("Together catalog unavailable (%s)", type(exc).__name__)
+                            raise Denied("CATALOG_UNAVAILABLE") from None
+                    if expires <= time.time():
+                        raise Failure("TOKEN_EXPIRED", 4401)
+                    self.hub.command(device, user_id, profile, message, catalog)
                     self._schedule()
                 except Denied as exc:
                     self._emit(device, "REJECT", code=str(exc))
+                    if str(exc) == "STALE" and device in self.hub.devices:
+                        room = self.hub.users[user_id]
+                        self._emit(device, "STATE", state=room.snapshot(self.hub.clock()))
