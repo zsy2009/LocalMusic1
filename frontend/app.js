@@ -5080,7 +5080,7 @@ async function playSong(song, options = {}) {
     window.musicCloudAndroidUI?.songChanged();
     let audioData = null;
     try {
-        const response = await fetchPlayerData(`${API_BASE}/api/song_info/${song.SongID}?token=${encodeURIComponent(getToken())}`);
+        const response = await (options.preloaded || fetchPlayerData(`${API_BASE}/api/song_info/${song.SongID}?token=${encodeURIComponent(getToken())}`));
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         audioData = await response.json();
     } catch (error) {

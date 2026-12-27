@@ -6,6 +6,11 @@ import os
 import time
 from contextlib import closing
 from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+
+from mutagen import File as AudioFile
+from mutagen import MutagenError
 
 import jwt
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
@@ -48,6 +53,18 @@ def credentials(message: dict, decode_token) -> tuple[str, int]:
     return username, expires
 
 
+@lru_cache(maxsize=4096)
+def measured_duration(path, size, modified, fallback):
+    """Songs.Duration is stored as whole seconds. Keep the end of the last second."""
+    try:
+        audio = AudioFile(path)
+        if audio is not None and getattr(audio.info, "length", 0) > 0:
+            return max(1, round(audio.info.length * 1000))
+    except (MutagenError, OSError, ValueError):
+        pass
+    return int(fallback * 1000)
+
+
 class Together:
     def __init__(self, connect, fetch_active_ban, load_auth_user, decode_token):
         self.connect = connect
@@ -56,6 +73,7 @@ class Together:
         self.decode_token = decode_token
         self.connections = Connections()
         self.enabled = os.getenv("MUSICCLOUD_TOGETHER", "1").lower() not in {"0", "off", "false"}
+        self.stop_file = Path(__file__).resolve().parents[1] / "data" / "together.disabled"
         self.hub = Hub(self._emit)
         self.outputs = {}
         self.timer = None
@@ -64,6 +82,9 @@ class Together:
         self.origins = {value.strip() for value in origins.split(",") if value.strip()}
         self.router = APIRouter()
         self.router.add_api_websocket_route("/api/ws", self.endpoint)
+
+    def available(self):
+        return self.enabled and not self.stop_file.exists()
 
     def _check(self, ip: str, username: str | None):
         # Cancelling an asyncio wait cannot stop an ODBC call already running in a thread.
@@ -96,7 +117,7 @@ class Together:
 
     async def endpoint(self, socket: WebSocket):
         origins = socket.headers.getlist("origin")
-        if (not self.enabled or not socket.client or not socket.client.host or socket.scope["query_string"]
+        if (not self.available() or not socket.client or not socket.client.host or socket.scope["query_string"]
                 or (origins and (len(origins) != 1 or origins[0] not in self.origins))):
             await socket.close(code=1008)
             return
@@ -177,9 +198,18 @@ class Together:
             conn.timeout = self.limits.db_timeout
             with closing(conn.cursor()) as cursor:
                 slots = ",".join("?" for _ in ids)
-                cursor.execute(f"SELECT SongID, Duration FROM Songs WHERE SongID IN ({slots})", tuple(ids))
-                return {int(sid): int(seconds * 1000) for sid, seconds in cursor.fetchall()
-                        if seconds and seconds > 0}
+                cursor.execute(f"SELECT SongID, Duration, FilePath FROM Songs WHERE SongID IN ({slots})", tuple(ids))
+                rows = cursor.fetchall()
+        catalog = {}
+        for sid, seconds, path in rows:
+            try:
+                stat = Path(path).stat()
+            except (OSError, TypeError):
+                continue
+            duration = measured_duration(path, stat.st_size, stat.st_mtime_ns, seconds or 0)
+            if duration > 0:
+                catalog[int(sid)] = duration
+        return catalog
 
     def _tick(self):
         self.timer = None
@@ -208,6 +238,8 @@ class Together:
             if now >= heartbeat:
                 raise Failure("HEARTBEAT_TIMEOUT", 4408)
             if now >= recheck:
+                if not self.available():
+                    raise Failure("DISABLED", 4403)
                 if (await self._authorize(ip, username))[0] != user_id:
                     raise Failure("FORBIDDEN", 4403)
                 recheck = clock() + self.limits.recheck_interval
@@ -233,9 +265,13 @@ class Together:
                 raise Failure("INVALID_MESSAGE", 4400)
             else:
                 try:
+                    if not self.available():
+                        raise Failure("DISABLED", 4403)
                     ids = song_ids(message, self.hub.policy.queue_limit)
                     catalog = None
                     if ids:
+                        if message["type"] == "CREATE" and user_id in self.hub.users:
+                            raise Denied("ALREADY_JOINED")
                         if message["type"] != "CREATE" and device not in self.hub.devices:
                             raise Denied("NOT_IN_ROOM")
                         try:

@@ -12,3 +12,4 @@
 | M3/M5-02 | Android 服务、MediaSession、焦点处理与原生房间界面。Debug 构建成功，原有 30 项 Android 单测通过；实机待验证。 |
 | M6-01 | 本机跨端协议联调通过。Chrome 和两个运行 Android TogetherWire 的 Robolectric/OkHttp 客户端验证切歌、拖动、消息、重连和继续播放。 |
 | M6-02 | 2、5、10 人三间房，17 条真实回环连接，广播中位 5.81 ms、最大 35.53 ms。2200 次内存加入退出、两小时加速时间线通过。 |
+| M6-03 | 加入运行时停用标记和账号恢复，修复暂停后快速拖动时的版本竞争。两套 Python 环境各 34/34，Android 全套 34/34，双端回环 WSS、临时 FFmpeg 和双 Chrome 回归通过。 |

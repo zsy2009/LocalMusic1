@@ -70,6 +70,7 @@ export function mount() {
           <h3>加入朋友的房间</h3>
           <input id="tg-code" autocomplete="off" placeholder="粘贴私密邀请链接或邀请码">
           <button id="tg-join">加入房间</button>
+          <button id="tg-recover">恢复当前账号的房间</button>
         </section>
         <section id="tg-room" hidden>
           <div id="tg-track"></div><div id="tg-tools"></div>
@@ -96,7 +97,7 @@ export function mount() {
     });
     function warn(info) {
         $('warn').textContent=info;
-        if (panel.hidden) showToast(info,true);
+        if (panel.hidden && info) showToast(info,true);
     }
     const player=new RoomPlayer(link.clock,warn);
     function open(hide=false) {
@@ -123,20 +124,35 @@ export function mount() {
         start({type:'CREATE',preset,songs:items,index:Math.max(0,items.indexOf(currentSongId)),
             playing:!audioPlayer.paused,position_ms:Math.round((audioPlayer.currentTime||0)*1000)});
     };
+    $('recover').onclick=()=>start({type:'RECOVER'});
     $('join').onclick=()=>{
         const pair=$('code').value.trim().split('#together=').pop().split('.');
         if (pair.length!==2 || !/^[a-f0-9]{20}$/.test(pair[0])) return warn('请粘贴完整邀请链接');
         $('code').value='';
         start({type:'JOIN',room_id:pair[0],invite:pair[1]});
     };
+    // Serialize local playback intents. Never replay them over a new socket or a conflicting revision.
+    const ordered=new Set(['PLAY','NEXT','PREVIOUS','PAUSE','RESUME','MODE','RATE','SEEK','SELECT','PLAY_NEXT']);
+    let pending=null;
+    const actions=[];
+    function resetIntents() { pending=null; actions.length=0; }
     function act(type, fields={}) {
-        if (!state || !link.send({type,room_id:state.room_id,request_id:crypto.getRandomValues(new Uint32Array(4)).join('-'),
-            revision:state.revision,queue_revision:state.queue_revision,playback_id:state.playback_id,...fields}))
+        if (ordered.has(type) && pending && pending.socket===link.socket) {
+            if (actions.length<4) actions.push({type,fields});
+            return;
+        }
+        const request_id=crypto.getRandomValues(new Uint32Array(4)).join('-');
+        if (!state || !link.send({type,room_id:state.room_id,request_id,
+            revision:state.revision,queue_revision:state.queue_revision,playback_id:state.playback_id,...fields})) {
+            resetIntents();
             warn('连接尚未恢复，请稍后重试');
+        } else if (ordered.has(type)) pending={request_id,socket:link.socket};
     }
     function end(logout=false) {
+        if (logout && state && link.connected) act('LEAVE');
         link.stop();
         link.initial=null;
+        resetIntents();
         starting=false;
         state=null;
         sessionStorage.removeItem(key);
@@ -148,7 +164,12 @@ export function mount() {
     }
     function message(m) {
         if (m.type==='ERROR' || m.type==='REJECT') {
+            if (m.code==='ALREADY_JOINED' && !state && link.attempt && link.initial?.type==='CREATE') {
+                link.send({type:'RECOVER'});
+                return;
+            }
             if (m.code==='TOO_EARLY') return;
+            resetIntents();
             if (!state || m.type==='ERROR' || ['MEMBERSHIP_EXPIRED','ROOM_GONE','NOT_IN_ROOM'].includes(m.code)) end();
             warn(errors[m.code] || '操作失败 · '+m.code);
         } else if (m.type==='STATE') {
@@ -158,6 +179,12 @@ export function mount() {
             sessionStorage.setItem(key,state.room_id);
             player.apply(state);
             render();
+            if (pending && pending.socket!==link.socket) resetIntents();
+            if (pending && m.request_id===pending.request_id) {
+                pending=null;
+                const next=actions.shift();
+                if (next) act(next.type,next.fields);
+            }
         } else if (m.type==='LEFT') {
             end();
             warn(({CLOSED:'房间已解散', KICKED:'已被移出房间'})[m.reason] || '已恢复个人播放');
@@ -172,9 +199,14 @@ export function mount() {
     const mode=()=>act('MODE',{mode:Object.keys(modes)[(Object.keys(modes).indexOf(state.mode)+1)%5]});
     const selectSong=s=>act(can('skip')?'PLAY':'ADD',{song_id:s.SongID});
     $('toggle').onclick=()=>{
-        if (player.blocked) player.unlock();
+        if (player.away) { player.away=false; link.wake(); player.align(true); render(); }
+        else if (player.blocked) player.unlock();
         else act(state.playing?'PAUSE':'RESUME');
     };
+    let dragging=false;
+    $('seek').onpointerdown=()=>dragging=true;
+    $('seek').onpointercancel=()=>dragging=false;
+    $('seek').onpointerup=()=>dragging=false;
     $('seek').onchange=()=>act('SEEK',{position_ms:Number($('seek').value)});
     $('volume').value=audioPlayer.volume*100;
     $('volume').oninput=()=>{audioPlayer.muted=false; audioPlayer.volume=$('volume').value/100;};
@@ -270,7 +302,7 @@ export function mount() {
         launcher.textContent=state?'同听 '+state.members.length:'一起听';
         $('home').hidden=!!state;
         $('room').hidden=!state;
-        $('join').disabled=$('create').disabled=starting;
+        $('recover').disabled=$('join').disabled=$('create').disabled=starting;
         const footer=$('footer');
         footer.replaceChildren();
         if (!state) {
@@ -301,9 +333,11 @@ export function mount() {
         if (!state) return;
         const now=link.clock.now(), pos=target(state,now), actual=Math.round(audioPlayer.currentTime*1000);
         $('status').textContent=link.label+' · '+format(now-state.created_at_ms)+' · '+state.members.length+'/'+state.capacity+' 人';
-        $('toggle').textContent=player.blocked?'开始收听':state.playing?'暂停':'播放';
+        $('toggle').textContent=player.blocked?'开始收听':player.away?'回到房间':state.playing?'暂停':'播放';
+        $('seek').disabled=!can('seek');
+        $('toggle').disabled=!player.away&&!player.blocked&&!can('pause');
         $('seek').max=state.current?.duration_ms||1;
-        if (!$('seek').matches(':active')) $('seek').value=pos;
+        if (!dragging) $('seek').value=pos;
         $('time').textContent=format(pos)+' / '+format(Number($('seek').max));
         const debug=localStorage.getItem('together_debug')==='1';
         $('debug').hidden=!debug;
@@ -317,6 +351,9 @@ export function mount() {
     }
     setInterval(()=>{ if(state){ player.align(); update(); } },500);
     const wake=()=>{ if(state && !document.hidden) link.wake(); };
+    window.addEventListener('storage',e=>{
+        if (e.key==='musiccloud_token' && e.newValue!==e.oldValue && (state || starting)) end(true);
+    });
     document.addEventListener('visibilitychange',wake);
     window.addEventListener('online',wake);
     const invitation=location.hash.slice(1);

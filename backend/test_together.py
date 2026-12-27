@@ -7,8 +7,10 @@ import json
 import os
 import secrets
 import socket
+import ssl
 import tempfile
 import unittest
+import wave
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -95,6 +97,8 @@ class TogetherTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.db = TestDatabase()
         self.service = main.app.state.together
+        self.enterContext(patch.object(self.service, "enabled", True))
+        self.enterContext(patch.object(self.service, "stop_file", Path(os.environ["MUSICCLOUD_ANDROID_STATE"]) / "stop"))
         self.registry = self.service.connections
         self.enterContext(patch.object(self.service, "connect", self.db.connect))
         self.enterContext(patch.object(self.service, "limits", replace(self.service.limits, auth_timeout=1)))
@@ -181,6 +185,78 @@ class TogetherTests(unittest.IsolatedAsyncioTestCase):
                 while (await self.read(a))["type"] != "LEFT":
                     pass
             self.assertNotIn(rid, self.service.hub.rooms)
+
+    async def test_actual_audio_range_and_transcode(self):
+        import audio_quality
+        from together.service import measured_duration
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "silent.wav"
+            with wave.open(str(source), "wb") as out:
+                out.setparams((2, 2, 44100, 0, "NONE", ""))
+                out.writeframes(bytes(44100*4*3 + 22050*4))
+            stat = source.stat()
+            self.assertEqual(measured_duration(str(source), stat.st_size, stat.st_mtime_ns, 3), 3500)
+            with patch.object(main, "_song_audio_path", return_value=source), \
+                 patch.object(main, "get_user_from_query_token", return_value={}), \
+                 patch.object(audio_quality, "CACHE_DIR", Path(directory) / "cache"), \
+                 patch.object(main, "fetch_active_ban", return_value=None):
+                async with httpx.AsyncClient(trust_env=False) as client:
+                    qualities = ["original"] + (["standard", "high"] if audio_quality.media_tool("ffmpeg") else [])
+                    for quality in qualities:
+                        url = f"http://{self.host}/api/stream/1?quality={quality}"
+                        full = await client.get(url)
+                        self.assertEqual(full.status_code, 200)
+                        self.assertEqual(full.headers["X-MusicCloud-Quality"], quality)
+                        mid = len(full.content)//2
+                        chunk = await client.get(url, headers={"Range": f"bytes={mid}-{mid+255}"})
+                        self.assertEqual(chunk.status_code, 206)
+                        self.assertEqual(chunk.content, full.content[mid:mid+256])
+
+    async def test_dual_stack_wss(self):
+        import run_public
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            cert, key = folder/"test.pem", folder/"key.pem"
+            with patch.object(run_public, "TLS_DIR", folder):
+                await asyncio.to_thread(run_public._ensure_tls_cert, cert, key)
+            trusted = ssl.create_default_context(cafile=str(cert))
+            sockets = [run_public._bind_socket("127.0.0.1", 0)]
+            try:
+                sockets.append(run_public._bind_socket("::1", 0))
+            except OSError:
+                sockets[0].close()
+                self.skipTest("IPv6 loopback unavailable")
+            config = uvicorn.Config(main.app, lifespan="off", log_config=None, access_log=False,
+                                    proxy_headers=False, ssl_certfile=str(cert), ssl_keyfile=str(key))
+            tls = uvicorn.Server(config)
+            task = asyncio.create_task(tls.serve(sockets=sockets))
+            try:
+                async with asyncio.timeout(8):
+                    while not tls.started:
+                        await asyncio.sleep(.01)
+                    for host, sock in zip(("127.0.0.1", "[::1]"), sockets):
+                        url = f"wss://{host}:{sock.getsockname()[1]}/api/ws"
+                        async with connect(url, ssl=trusted, additional_headers=HEADERS,
+                                           origin=ORIGIN, proxy=None) as ws:
+                            await self.authorized(ws)
+                            await ws.send('{"type":"PING","client_ms":99}')
+                            self.assertEqual((await self.read(ws))["client_ms"], 99)
+            finally:
+                tls.should_exit = True
+                await asyncio.wait_for(task, 4)
+                for sock in sockets:
+                    sock.close()
+
+    async def test_feature_switch(self):
+        self.service.limits = replace(self.service.limits, recheck_interval=0.2)
+        async with self.client() as ws:
+            await self.authorized(ws)
+            self.service.stop_file.touch()
+            try:
+                await self.error(ws, "DISABLED", 4403)
+                await self.denied()
+            finally:
+                self.service.stop_file.unlink()
 
     async def test_auth_and_heartbeat(self):
         async with self.client() as ws:

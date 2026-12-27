@@ -1,11 +1,12 @@
 """Single-event-loop room state. All mutations and publication are synchronous."""
 import hmac
 import secrets
-from .playback import Playback, PRESETS
-from .validation import Denied, number, require, text
-from .protocol import now_ms
 from collections import deque
 from dataclasses import dataclass, field
+
+from .playback import Playback, PRESETS
+from .protocol import now_ms
+from .validation import Denied, number, require, text
 
 
 @dataclass(frozen=True)
@@ -93,12 +94,15 @@ class Hub:
         self.users = {}    # user id -> room, including grace period
         self.devices = {}  # connection id -> user id
 
-    def publish(self, room, now):
+    def publish(self, room, now, origin=None, request_id=None):
         room.seq += 1
         state = room.snapshot(now)
         for member in room.members.values():
             for device in member.devices:
-                self.emit(device, "STATE", state=state)
+                if device == origin:
+                    self.emit(device, "STATE", state=state, request_id=request_id)
+                else:
+                    self.emit(device, "STATE", state=state)
 
     def detach(self, device, *, leave=False):
         uid = self.devices.pop(device, None)
@@ -149,9 +153,9 @@ class Hub:
             room.player.configure(msg, uid, profile[0], catalog, self.policy.queue_limit, now)
             self.rooms[room.id] = room
         else:
-            room = self.rooms.get(text(msg.get("room_id")))
+            room = existing if op == "RECOVER" else self.rooms.get(text(msg.get("room_id")))
             require(room and room.members, "ROOM_GONE")
-            if op == "RESUME_ROOM":
+            if op in ("RESUME_ROOM", "RECOVER"):
                 require(existing is room, "MEMBERSHIP_EXPIRED")
             else:
                 code = text(msg.get("invite"))
@@ -174,7 +178,7 @@ class Hub:
         op = text(msg.get("type"), 32)
         require(op == msg["type"])
         now = self.clock()
-        if op in ("CREATE", "JOIN", "RESUME_ROOM"):
+        if op in ("CREATE", "JOIN", "RESUME_ROOM", "RECOVER"):
             self.sweep()
             return self.attach(device, uid, profile, msg, now, catalog)
         room = self.users.get(uid)
@@ -186,7 +190,7 @@ class Hub:
             return self.detach(device, leave=True)
         key = text(msg.get("request_id"))
         if key in member.requests:
-            return self.emit(device, "STATE", state=room.snapshot(now))
+            return self.emit(device, "STATE", state=room.snapshot(now), request_id=key)
         owner = uid == room.owner
         if op in ("INVITE", "ROTATE_INVITE"):
             require(owner, "NO_PERMISSION")
@@ -235,6 +239,8 @@ class Hub:
             require(owner or member.admin or event["user_id"] == uid, "NO_PERMISSION")
             room.events.remove(event)
         else:
+            if op == "VOTE":
+                require(owner or member.admin or room.preset != "radio", "NO_PERMISSION")
             rights = PRESETS["shared"] if owner or member.admin else room.rights
             online = {m.uid for m in room.members.values() if m.devices}
             room.player.operate(msg, member, rights, catalog, self.policy.queue_limit, online, now)
@@ -242,4 +248,4 @@ class Hub:
                 room.event(now, "REQUEST", member, str(msg["song_id"]))
         member.requests.append(key)
         if op not in ("INVITE", "ROTATE_INVITE"):
-            self.publish(room, now)
+            self.publish(room, now, device, key)

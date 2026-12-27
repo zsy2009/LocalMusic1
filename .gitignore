@@ -24,6 +24,7 @@ backend/data/*.log
 backend/data/tls/
 backend/data/ffmpeg/
 backend/data/audio_quality/
+backend/data/together.disabled
 backend/announcement_attachments/
 backups/
 __pycache__/

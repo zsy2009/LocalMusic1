@@ -76,6 +76,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
     private final Runnable accountChanged = () -> main.post(this::checkAccount);
     private final Map<Long, MusicCatalog.Song> byId = new HashMap<>();
     private TogetherDialog roomDialog;
+    private boolean togetherEnabled;
     private TogetherPlayer room() {
         TogetherPlayer p = PlaybackService.together();
         return p != null && p.active() ? p : null;
@@ -447,8 +448,14 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         toolbar.setTitle(R.string.app_name);
         toolbar.setTitleTextAppearance(this, com.google.android.material.R.style.TextAppearance_Material3_TitleMedium);
         toolbar.setTitleTextColor(ui.color(R.color.music_on_surface));
-        toolbar.getMenu().add("一起听").setOnMenuItemClickListener(item -> { together(); return true; })
-                .setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_IF_ROOM);
+        var listen = toolbar.getMenu().add("一起听").setVisible(false)
+                .setOnMenuItemClickListener(item -> { together(); return true; });
+        listen.setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_IF_ROOM);
+        togetherEnabled = false;
+        request(owner -> api.get(owner, "/api/together/config").optBoolean("enabled"), enabled -> {
+            togetherEnabled = enabled;
+            listen.setVisible(enabled || room() != null);
+        }, ignored -> { });
         toolbar.getMenu().add(R.string.refresh).setIcon(R.drawable.ic_refresh)
                 .setOnMenuItemClickListener(item -> { refreshVisible(); return true; })
                 .setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_IF_ROOM);
@@ -1353,7 +1360,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         if (current == null) return;
         MusicCatalog.Song song = current;
         PopupMenu menu = new PopupMenu(this, anchor);
-        action(menu, "一起听", this::together);
+        if (togetherEnabled || room() != null) action(menu, "一起听", this::together);
         if (playback.lyricsVisible()) {
             int sequence = lyricRequest;
             menu.getMenu().add("复制歌词")

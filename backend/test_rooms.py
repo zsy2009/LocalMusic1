@@ -50,6 +50,17 @@ class Rooms(unittest.TestCase):
         self.advance(300001)
         self.assertFalse(self.hub.rooms)
 
+    def test_recover_is_account_bound(self):
+        self.hub.detach("1")
+        self.call(1, "RECOVER", device="fresh")
+        self.assertEqual(self.room.members[1].devices, {"fresh"})
+        with self.assertRaises(Denied):
+            self.call(2, "RECOVER", device="other")
+        self.call(1, "SETTINGS", device="fresh", preset="radio")
+        self.call(2, "JOIN")
+        with self.assertRaisesRegex(Denied, "NO_PERMISSION"):
+            self.call(2, "VOTE")
+
     def test_failover_and_grace(self):
         self.call(2, "JOIN")
         self.call(3, "JOIN")

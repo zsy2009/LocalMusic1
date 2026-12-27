@@ -80,7 +80,10 @@ export class RoomLink {
                 for (const delay of [350, 900, 1700]) setTimeout(() => {
                     if (ws === this.socket) this.probe();
                 }, delay);
-                this.beat = setInterval(() => this.probe(), 15000);
+                this.beat = setInterval(() => {
+                    if (performance.now() - this.lastPong > 35000) this.connect(this.initial);
+                    else this.probe();
+                }, 15000);
                 this.lastPong = performance.now();
             } else if (m.type === 'PONG') {
                 this.lastPong = performance.now();
@@ -91,7 +94,7 @@ export class RoomLink {
                 if (await this.refresh()) {
                     if (!this.socket && this.initial === saved) this.connect(saved);
                 } else this.onMessage(m);
-            } else if (m.type !== 'ERROR' || ['FORBIDDEN','INVALID_TOKEN'].includes(m.code)) {
+            } else if (m.type !== 'ERROR' || ['FORBIDDEN','INVALID_TOKEN','DISABLED'].includes(m.code)) {
                 if (m.type === 'STATE') {
                     this.attempt = 0;
                     this.initial = {type:'RESUME_ROOM',room_id:m.state.room_id};

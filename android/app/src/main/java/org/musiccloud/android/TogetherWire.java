@@ -193,6 +193,12 @@ final class TogetherWire {
                 initial = json("type","RESUME_ROOM","room_id",state.optString("room_id"));
                 sink.packet(message);
             }
+            case "REJECT" -> {
+                if ("ALREADY_JOINED".equals(message.optString("code")) && attempts > 0
+                        && initial != null && "CREATE".equals(initial.optString("type")))
+                    send(json("type","RECOVER"));
+                else sink.packet(message);
+            }
             case "ERROR" -> {
                 String code = message.optString("code");
                 if ("TOKEN_EXPIRED".equals(code)) {

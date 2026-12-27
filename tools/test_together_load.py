@@ -38,6 +38,7 @@ async def load():
     db = TestDatabase()
     api = Together(db.connect, lambda *args: None, lambda c, name, scope: {"UserID":int(name)}, decode_token)
     api.enabled = True
+    api.stop_file = Path(__file__).parent / "test-only.disabled"
     api._catalog = lambda ids: {i:180000 for i in ids}
     app = FastAPI()
     app.include_router(api.router)

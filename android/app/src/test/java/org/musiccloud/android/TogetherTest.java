@@ -22,6 +22,20 @@ import static org.musiccloud.android.MusicCloudApi.json;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
 public class TogetherTest {
+    @Test public void serviceOwnsMediaSessionAndReleasesTransport() {
+        var service = org.robolectric.Robolectric.buildService(PlaybackService.class).create();
+        try {
+            TogetherPlayer player=PlaybackService.together();
+            assertNotNull(player);
+            assertFalse(player.active());
+            assertFalse(player.pending());
+            assertNotNull(player.getAvailableCommands());
+        } finally {
+            service.destroy();
+        }
+        assertNull(PlaybackService.together());
+    }
+
     @Test public void filtersClockAndTracksPause() {
         TogetherClock clock = new TogetherClock();
         clock.sample(0,10020,40);
@@ -96,6 +110,8 @@ public class TogetherTest {
                     && b.state.optJSONArray("members").length()==3,a,b);
             a.wire.send(TogetherWire.command(a.state,"NEXT"));
             until(()->b.state.optInt("song_id")==2 && a.state.optInt("song_id")==2,a,b);
+            b.wire.send(TogetherWire.command(b.state,"PAUSE"));
+            until(()->!a.state.optBoolean("playing") && !b.state.optBoolean("playing"),a,b);
             b.wire.send(TogetherWire.command(b.state,"SEEK","position_ms",18400));
             until(()->a.state.optInt("position_ms")==18400,a,b);
             int before=b.updates;

@@ -27,11 +27,29 @@ export class RoomPlayer {
         a.pause();
         document.getElementById('player-bar').classList.add('room-active');
     }
+    // Prefetch one metadata response only. Audio requests are still demand-driven.
+    prepareNext(s) {
+        const id = s.next?.song_id;
+        if (this.next?.id === id) return;
+        this.next?.controller.abort();
+        this.next = null;
+        clearTimeout(this.prefetch);
+        if (!id || id === s.song_id || navigator.connection?.saveData) return;
+        const pending = this.next = {id, controller:new AbortController()};
+        this.prefetch = setTimeout(() => {
+            fetchPlayerData('/api/song_info/'+id+'?token='+encodeURIComponent(getToken()),
+                {signal:pending.controller.signal}).then(r=>{if(r.ok) pending.response=r;}).catch(()=>{});
+        }, 1200);
+    }
     apply(state, retry = false) {
         const old = this.state;
         if (!old) this.save();
         this.state = state;
+        const preloaded = !retry && this.next?.id === state.song_id ? this.next.response : null;
+        if (preloaded) this.next = null;
+        this.prepareNext(state);
         if (!state.song_id) {
+            if (old && !old.song_id) return;
             ++playbackRequest;
             this.audio.pause();
             this.loading = false;
@@ -53,13 +71,13 @@ export class RoomPlayer {
                 this.warn('本地曲库中没有这首歌，请刷新曲库');
                 return;
             }
-            playSong(song, {autoplay:false, position:target(state,this.clock.now()) / 1000,
+            playSong(song, {autoplay:false, preloaded, position:target(state,this.clock.now()) / 1000,
                 save:false, smoothScroll:false, onSource:() => {
                     this.loading = false;
                     this.align(true);
                 }}).catch(() => this.warn('歌曲加载失败'));
         } else {
-            if (this.audio.ended && state.playing && old.revision !== state.revision)
+            if (this.audio.ended && old.revision !== state.revision)
                 this.audio.currentTime = target(state,this.clock.now()) / 1000;
             this.align(state.revision !== old.revision);
         }
@@ -91,6 +109,7 @@ export class RoomPlayer {
     restore(logout=false) {
         if (!this.state) return;
         const p=this.personal;
+        this.prepareNext({});
         this.state=null;
         this.away=this.blocked=this.loading=false;
         document.getElementById('player-bar').classList.remove('room-active');

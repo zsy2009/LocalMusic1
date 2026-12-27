@@ -97,6 +97,7 @@ final class TogetherDialog {
                 check("导入个人播放队列（最多 200 首）",inherit,v->inherit=v);
                 ui.add(fields,ui.button("创建房间",()->room.create(inherit,PRESETS[preset])),6);
                 action("加入房间",()->input("粘贴私密邀请链接",room::join));
+                action("恢复当前账号的房间",()->room.wire.start(json("type","RECOVER")));
             }
             return;
         }

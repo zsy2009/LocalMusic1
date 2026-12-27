@@ -21,6 +21,8 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.ArrayDeque;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -40,6 +42,10 @@ final class TogetherPlayer extends ForwardingPlayer implements TogetherWire.Sink
     private boolean synced, force, focusPaused;
     private long lastSeek;
     private String instance = "";
+    private record Intent(String type, Object[] fields) {}
+    private final ArrayDeque<Intent> intents = new ArrayDeque<>();
+    private String pendingRequest;
+    private void resetIntents() { pendingRequest = null; intents.clear(); }
     TogetherWire wire;
     JSONObject state;
     long uid;
@@ -93,9 +99,13 @@ final class TogetherPlayer extends ForwardingPlayer implements TogetherWire.Sink
     }
 
     void disconnect(boolean forget) {
-        if (wire != null) wire.stop();
+        if (wire != null) {
+            if (forget && active() && wire.ready) command("LEAVE");
+            wire.stop();
+        }
         if (forget && uid != 0) prefs.edit().remove(key()).apply();
         timer.removeCallbacksAndMessages(null);
+        resetIntents();
         listener = null;
         wire = null;
         uid = 0;
@@ -174,7 +184,10 @@ final class TogetherPlayer extends ForwardingPlayer implements TogetherWire.Sink
     }
 
     private void notice(String message) { Toast.makeText(context,message,Toast.LENGTH_SHORT).show(); }
-    @Override public void changed() { if (listener != null) listener.run(); }
+    @Override public void changed() {
+        if (wire == null || !wire.ready) resetIntents();
+        if (listener != null) listener.run();
+    }
 
     @Override public void packet(JSONObject message) {
         String type = message.optString("type"), code = message.optString("code");
@@ -194,6 +207,11 @@ final class TogetherPlayer extends ForwardingPlayer implements TogetherWire.Sink
                 timer.removeCallbacksAndMessages(null);
                 tick();
                 changed();
+                if (pendingRequest != null && pendingRequest.equals(message.optString("request_id"))) {
+                    pendingRequest = null;
+                    Intent nextAction = intents.poll();
+                    if (nextAction != null) command(nextAction.type(), nextAction.fields());
+                }
             }
             case "INVITE" -> {
                 String url = MusicCloudEndpoint.ORIGIN + "/#together=" + message.optString("room_id") + "." + message.optString("invite");
@@ -208,6 +226,7 @@ final class TogetherPlayer extends ForwardingPlayer implements TogetherWire.Sink
             case "LEFT" -> { finish(); notice("已退出一起听"); }
             case "ERROR", "REJECT" -> {
                 if ("TOO_EARLY".equals(code)) return;
+                resetIntents();
                 if (!active() || type.equals("ERROR") || code.equals("NOT_IN_ROOM")
                         || code.equals("ROOM_GONE") || code.equals("MEMBERSHIP_EXPIRED")) finish();
                 notice(switch (code) {
@@ -274,7 +293,15 @@ final class TogetherPlayer extends ForwardingPlayer implements TogetherWire.Sink
     }
 
     void command(String type, Object... fields) {
-        if (active() && !wire.send(TogetherWire.command(state,type,fields))) notice("正在重新连接房间");
+        if (!active()) return;
+        boolean ordered = Arrays.asList("PLAY","NEXT","PREVIOUS","PAUSE","RESUME","MODE","RATE","SEEK","SELECT","PLAY_NEXT").contains(type);
+        if (ordered && pendingRequest != null && wire.ready) {
+            if (intents.size() < 4) intents.add(new Intent(type,fields));
+            return;
+        }
+        JSONObject message = TogetherWire.command(state,type,fields);
+        if (!wire.send(message)) { resetIntents(); notice("正在重新连接房间"); }
+        else if (ordered) pendingRequest = message.optString("request_id");
     }
 
     boolean can(String right) {
@@ -289,11 +316,19 @@ final class TogetherPlayer extends ForwardingPlayer implements TogetherWire.Sink
         return false;
     }
 
+    @Override public void stop() { if (active()) localPause(true); else super.stop(); }
+    @Override public void seekForward() {
+        if (active()) seekTo(Math.min(getCurrentPosition()+getSeekForwardIncrement(), Math.max(0,getDuration())));
+        else super.seekForward();
+    }
+    @Override public void seekBack() {
+        if (active()) seekTo(getCurrentPosition()-getSeekBackIncrement()); else super.seekBack();
+    }
     @Override public void play() { if (active()) setPlayWhenReady(true); else super.play(); }
     @Override public void pause() { if (active()) setPlayWhenReady(false); else super.pause(); }
     @Override public void setPlayWhenReady(boolean value) {
         if (!active()) { super.setPlayWhenReady(value); return; }
-        if (value && (away || focusPaused)) localPause(false);
+        if (value && (away || focusPaused || raw.getPlayerError() != null)) localPause(false);
         else if (!can("pause")) localPause(!value);
         else command(value ? "RESUME" : "PAUSE");
     }

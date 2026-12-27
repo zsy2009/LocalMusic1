@@ -1,5 +1,6 @@
 """Disposable loopback site for Playwright. No import of main, .env or production storage."""
 import os
+import asyncio
 import secrets
 import socket
 import subprocess
@@ -26,6 +27,8 @@ db = TestDatabase()
 db.users["carol"] = (9, "carol", "User", True)
 app = FastAPI()
 api = Together(db.connect, lambda *args: None, lambda c, u, s: {"UserID":db.users[u][0]}, decode_token)
+api.enabled = True
+api.stop_file = Path(__file__).parent / "test-only.disabled"
 api._catalog = lambda ids: {i: 45000 for i in ids}
 app.include_router(api.router)
 
@@ -61,6 +64,9 @@ def query(path: str, request: Request):
 
 app.mount("/", StaticFiles(directory=root / "frontend", html=True))
 if __name__ == "__main__":
+    if sys.platform == "win32":
+        # Chrome routinely cancels speculative range requests on track change.
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     with tempfile.TemporaryDirectory() as folder, socket.socket() as sock:
         track = Path(folder) / "silence.wav"
         with wave.open(str(track), "wb") as f:
@@ -70,7 +76,10 @@ if __name__ == "__main__":
         origin = f"http://127.0.0.1:{sock.getsockname()[1]}"
         api.origins = {origin}
         server = uvicorn.Server(uvicorn.Config(app, access_log=False, log_level="error"))
-        thread = threading.Thread(target=server.run, kwargs={"sockets":[sock]}, daemon=True)
+        def serve():
+            with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+                runner.run(server.serve(sockets=[sock]))
+        thread = threading.Thread(target=serve, daemon=True)
         thread.start()
         try:
             for _ in range(200):
@@ -92,7 +101,7 @@ if __name__ == "__main__":
                             time.sleep(.1)
                         env = dict(os.environ, TOGETHER_TEST_ORIGIN=origin, TOGETHER_TEST_INVITE=bridge.read_text())
                         subprocess.run([os.environ["TOGETHER_GRADLE"], "--offline", ":app:testDebugUnitTest",
-                                        "--rerun", "--tests", "*.TogetherTest"], env=env,
+                                        "--rerun"], env=env,
                                        cwd=root/"android", check=True, timeout=220)
                         if host.wait(timeout=30):
                             raise RuntimeError("Web interop check failed")
