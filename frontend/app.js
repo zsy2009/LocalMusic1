@@ -283,7 +283,10 @@ async function fetchSessionProfile(token, signal) {
     return profile;
 }
 
+let togetherRefreshToken = "";
 function clearSession() {
+    window.together?.logout();
+    togetherRefreshToken = "";
     localStorage.removeItem("musiccloud_token");
     userProfile = null;
     playerPanel.hidden = true;
@@ -3966,6 +3969,13 @@ async function initPlayer(user) {
 
     if (isAndroidApp) return;
 
+    // Optional module loading never gates login or personal playback.
+    fetch(API_BASE + "/api/together/config", { headers: authHeaders(), cache: "no-store" })
+        .then(r => r.ok && r.json()).then(async config => {
+            if (!config?.enabled || token !== getToken() || window.together) return;
+            const { mount } = await import("./together.js?v=1");
+            if (token === getToken()) window.together = mount();
+        }).catch(() => {});
     // 强制修正视口高度，消除 iOS Safari 地址栏导致的溢出抖动
     function enforceVisualViewport() {
         if (window.visualViewport) {
@@ -4004,6 +4014,7 @@ async function requestSignIn(username, password, signal) {
     const token = data?.access_token;
     if (signal.aborted) return { error: t("loginTimeout") };
     const user = typeof token === "string" && token ? await fetchSessionProfile(token, signal) : null;
+    if (user) togetherRefreshToken = data.refresh_token || "";
     return user ? { token, user } : { error: t("loginFailed") };
 }
 
@@ -4345,6 +4356,7 @@ function buildSongRow(song, idx) {
     info.appendChild(titleDiv);
     info.appendChild(artistDiv);
     info.addEventListener("click", () => {
+        if (window.together?.active()) return window.together.select(song);
         // The queue keeps its source even when the user browses elsewhere between tracks.
         currentPlayingContext = { type: currentViewContext.type, value: currentViewContext.value };
         currentPlayingPlaylist = [...currentViewPlaylist];
@@ -5086,7 +5098,8 @@ async function playSong(song, options = {}) {
         if (!availableAudioQualities.includes(activeAudioQuality)) availableAudioQualities.push(activeAudioQuality);
         updateAudioQualityControls();
     } else {
-        setAudioSource(song.SongID, quality, { autoplay });
+        setAudioSource(song.SongID, quality, { autoplay, position: options.position || 0 });
+        options.onSource?.();
     }
 
     if (!autoplay && !fromNative) {
@@ -5138,6 +5151,7 @@ audioPlayer.addEventListener("play", () => {
         clearVisualizerCanvas();
     }
     if (nativePlayback) return;
+    if (window.together?.active()) return;
     // 30 s continuous playback → report play stats
     if (playStatsTimer) clearTimeout(playStatsTimer);
     if (currentSongId) {
@@ -5159,6 +5173,7 @@ audioPlayer.addEventListener("pause", () => {
 
 /* ── Playback Controls (Prev/Next/Mode) ────────────────────────── */
 btnMode.addEventListener("click", () => {
+    if (window.together?.active()) return window.together.mode();
     currentModeIndex = (currentModeIndex + 1) % MODES.length;
     nativePlayback?.setMode(currentModeIndex);
     btnMode.textContent = MODES[currentModeIndex].icon;
@@ -5166,6 +5181,7 @@ btnMode.addEventListener("click", () => {
 });
 
 function playNext() {
+    if (window.together?.active()) return window.together.act("NEXT");
     if (nativePlayback) { nativePlayback.next(); return; }
     if (!currentPlayingPlaylist.length) return;
     if (currentModeIndex === 2) { // 随机
@@ -5177,6 +5193,7 @@ function playNext() {
 }
 
 function playPrev() {
+    if (window.together?.active()) return window.together.act("PREVIOUS");
     if (nativePlayback) { nativePlayback.previous(); return; }
     if (!currentPlayingPlaylist.length) return;
     if (currentModeIndex === 2) { // 随机
@@ -5341,13 +5358,14 @@ if (syncLibraryBtn) {
 
 // ── Media Session action handlers (system media keys / lock screen) ─
 if (!nativePlayback && "mediaSession" in navigator) {
-    navigator.mediaSession.setActionHandler("play", () => audioPlayer.play());
-    navigator.mediaSession.setActionHandler("pause", () => audioPlayer.pause());
+    navigator.mediaSession.setActionHandler("play", () => window.together?.active() ? window.together.act("RESUME") : audioPlayer.play());
+    navigator.mediaSession.setActionHandler("pause", () => window.together?.active() ? window.together.act("PAUSE") : audioPlayer.pause());
     navigator.mediaSession.setActionHandler("previoustrack", () => playPrev());
     navigator.mediaSession.setActionHandler("nexttrack", () => playNext());
 }
 
 if (!nativePlayback) audioPlayer.addEventListener("ended", () => {
+    if (window.together?.active()) return window.together.ended();
     if (currentModeIndex === 1) { // 单曲循环
         audioPlayer.currentTime = 0;
         audioPlayer.play();
@@ -5602,6 +5620,7 @@ function findLyricIndex(time) {
 function seekToLyricFromElement(el) {
     const targetTime = parseFloat(el.dataset.time);
     if (!isNaN(targetTime)) {
+        if (window.together?.active()) return window.together.act("SEEK", {position_ms: Math.round(targetTime * 1000)});
         audioPlayer.currentTime = targetTime;
         if (audioPlayer.paused) audioPlayer.play();
     }

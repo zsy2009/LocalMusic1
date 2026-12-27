@@ -1,0 +1,82 @@
+"""Disposable loopback site for Playwright. No import of main, .env or production storage."""
+import os
+import secrets
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import wave
+from pathlib import Path
+
+import uvicorn
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+root = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(root / "backend"))
+os.environ["JWT_SECRET_KEY"] = secrets.token_hex(32)
+from auth import create_access_token, decode_token
+from together import Together
+from test_together import TestDatabase
+
+db = TestDatabase()
+app = FastAPI()
+api = Together(db.connect, lambda *args: None, lambda c, u, s: {"UserID":db.users[u][0]}, decode_token)
+api._catalog = lambda ids: {i: 45000 for i in ids}
+app.include_router(api.router)
+
+
+@app.get("/test-login/{name}")
+def token(name: str):
+    return {"access":create_access_token({"sub":name})}
+
+
+@app.get("/api/stream/{sid}")
+def stream(sid: int):
+    return FileResponse(track, media_type="audio/wav")
+
+
+@app.get("/api/{path:path}")
+def query(path: str, request: Request):
+    if path == "users/me":
+        name = decode_token(request.headers["authorization"].split()[-1])["sub"]
+        return {"Username":name, "UserID":db.users[name][0], "IsActive":True}
+    if path == "songs":
+        return [dict(SongID=i, Title=f"Track {i}", Album="Together", Artists=["Demo"],
+                     Duration=45, Folder="") for i in range(1,4)]
+    if path == "together/config":
+        return {"enabled":True}
+    if path == "users/me/last-played":
+        return {"song_id":1}
+    if path.startswith("song_info/"):
+        return {"available_qualities":["original"]}
+    if path.startswith("lyrics/"):
+        return {"lyrics":""}
+    return []
+
+
+app.mount("/", StaticFiles(directory=root / "frontend", html=True))
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as folder, socket.socket() as sock:
+        track = Path(folder) / "silence.wav"
+        with wave.open(str(track), "wb") as f:
+            f.setparams((1, 2, 44100, 0, "NONE", ""))
+            f.writeframes(bytes(44100*2*45))
+        sock.bind(("127.0.0.1", 0))
+        origin = f"http://127.0.0.1:{sock.getsockname()[1]}"
+        api.origins = {origin}
+        server = uvicorn.Server(uvicorn.Config(app, access_log=False, log_level="error"))
+        thread = threading.Thread(target=server.run, kwargs={"sockets":[sock]}, daemon=True)
+        thread.start()
+        try:
+            for _ in range(200):
+                if server.started:
+                    break
+                time.sleep(.025)
+            subprocess.run(["node", str(root/"tools/test-together-web.cjs"), origin], check=True, timeout=90)
+        finally:
+            server.should_exit = True
+            thread.join(timeout=5)
