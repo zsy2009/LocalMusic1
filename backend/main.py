@@ -436,7 +436,10 @@ def init_db_schema():
         except Exception:
             pass
 
-init_db_schema()
+# During a binary-only home listener rollout keep the existing SQL schema untouched.
+_home_state = os.getenv("MUSICCLOUD_ANDROID_STATE")
+if not (_home_state and (Path(_home_state) / "skip-schema-init").is_file()):
+    init_db_schema()
 
 # ── Load global regions data at startup ─────────────────────────────
 REGIONS_FILE = os.path.join(BASE_DIR, "global_regions.json")
