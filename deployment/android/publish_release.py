@@ -124,7 +124,7 @@ def publish(apk, manifest):
     title = f"MusicCloud {manifest['versionName']}"
     if manifest["notes"].startswith(f"## {title} Beta"):
         title += " Beta"
-    if manifest["versionName"] == "2.2.0":
+    if tuple(map(int, manifest["versionName"].split("."))) >= (2, 2, 0):
         check_together()
     commit = git("rev-parse", "HEAD")
     base = f"https://api.github.com/repos/{REPOSITORY}/releases"

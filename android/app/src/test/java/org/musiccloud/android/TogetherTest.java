@@ -101,6 +101,130 @@ public class TogetherTest {
         assertFalse(message.has("access_token"));
     }
 
+    @Test public void playlistAndTelegramChatKeepPinnedFooterAndJumpToLatest() {
+        var app = org.robolectric.RuntimeEnvironment.getApplication();
+        shadowOf(app).declareComponentUnbindable(new android.content.ComponentName(app, PlaybackService.class));
+        var service = org.robolectric.Robolectric.buildService(PlaybackService.class).create();
+        try (var host = org.robolectric.Robolectric.buildActivity(MainActivity.class).setup()) {
+            MainActivity activity = host.get();
+            activity.ui = new NativeViews(activity, new ThemeColors(activity, "#3c6cb4"), () -> false);
+
+            TogetherPlayer player = PlaybackService.together();
+            player.uid = 1L;
+            player.wire = new TogetherWire(null, (r, l) -> { throw new AssertionError("unexpected socket"); }, player);
+            player.wire.status = "已连接";
+
+            java.util.Map<Long, MusicCatalog.Song> catalog = new java.util.HashMap<>();
+            var queue = new org.json.JSONArray();
+            for (int i = 1; i <= 40; i++) {
+                catalog.put((long) i, new MusicCatalog.Song(i, "Song " + i, java.util.List.of("Artist " + i),
+                        "Album", "", "", 210_000L, false, false, 0));
+                queue.put(json("entry_id", "e" + i, "song_id", i, "duration_ms", 210_000L,
+                        "user_id", 1, "name", "Alice"));
+            }
+            var events = new org.json.JSONArray();
+            events.put(json("id", "ev0", "at_ms", 1000, "kind", "JOINED", "user_id", 1, "name", "Alice", "text", ""));
+            for (int i = 1; i <= 24; i++) {
+                events.put(json("id", "ev" + i, "at_ms", 1000 + i * 1000L, "kind", "CHAT",
+                        "user_id", i % 2 == 0 ? 1 : 2, "name", i % 2 == 0 ? "Alice" : "Bob", "text", "Msg " + i));
+            }
+            var members = new org.json.JSONArray()
+                    .put(json("user_id", 1, "name", "Alice", "avatar", "", "role", "owner", "online", true, "devices", 1))
+                    .put(json("user_id", 2, "name", "Bob", "avatar", "", "role", "member", "online", true, "devices", 1));
+
+            player.state = json("room_id", "0123456789abcdef0123", "owner_id", 1, "created_at_ms", 500,
+                    "capacity", 10, "seq", 1, "revision", 1, "queue_revision", 1, "preset", "host",
+                    "rights", new org.json.JSONArray().put("add"), "chat", true, "mode", "loop",
+                    "song_id", 1, "playback_id", "p1", "playing", true, "playback_rate", 1,
+                    "position_ms", 0, "updated_at_ms", 500, "members", members, "queue", queue,
+                    "current", queue.optJSONObject(0), "next", queue.optJSONObject(1),
+                    "history", new org.json.JSONArray(), "votes", new org.json.JSONArray(), "events", events);
+
+            var panel = new TogetherDialog(activity, player, catalog);
+            panel.show();
+            shadowOf(Looper.getMainLooper()).idle();
+
+            // 40 queued tracks live inside the dedicated playlist RecyclerView
+            assertEquals(40, panel.queueList.getAdapter().getItemCount());
+
+            // Switch to Telegram-style chat tab
+            panel.selectSection(2);
+            panel.chatList.measure(
+                    android.view.View.MeasureSpec.makeMeasureSpec(1080, android.view.View.MeasureSpec.EXACTLY),
+                    android.view.View.MeasureSpec.makeMeasureSpec(600, android.view.View.MeasureSpec.EXACTLY));
+            panel.chatList.layout(0, 0, 1080, 600);
+            shadowOf(Looper.getMainLooper()).idle();
+
+            assertEquals(25, panel.chatList.getAdapter().getItemCount());
+            // View types: 0 = centered system pill, 1 = peer left bubble, 2 = self right bubble
+            assertEquals(0, panel.chatList.getAdapter().getItemViewType(0));
+            assertEquals(1, panel.chatList.getAdapter().getItemViewType(1));
+            assertEquals(2, panel.chatList.getAdapter().getItemViewType(2));
+
+            // Typing draft is preserved across incoming room STATE refreshes
+            panel.chatInput.requestFocus();
+            panel.chatInput.setText("草稿不丢失");
+            player.changed();
+            assertEquals("草稿不丢失", panel.chatInput.getText().toString());
+
+            // Scroll up to top -> floating "↓ 最新消息" button appears; new peer message updates unread count
+            panel.chatList.scrollToPosition(0);
+            panel.chatList.measure(
+                    android.view.View.MeasureSpec.makeMeasureSpec(1080, android.view.View.MeasureSpec.EXACTLY),
+                    android.view.View.MeasureSpec.makeMeasureSpec(600, android.view.View.MeasureSpec.EXACTLY));
+            panel.chatList.layout(0, 0, 1080, 600);
+            events.put(json("id", "ev25", "at_ms", 30_000L, "kind", "CHAT",
+                    "user_id", 2, "name", "Bob", "text", "New incoming!"));
+            player.changed();
+            assertEquals(android.view.View.VISIBLE, panel.jumpLatest.getVisibility());
+            assertTrue(panel.jumpLatest.getText().toString().contains("1 条新消息"));
+
+            // Tap floating button -> jumps to latest and hides itself
+            panel.jumpLatest.performClick();
+            assertEquals(android.view.View.GONE, panel.jumpLatest.getVisibility());
+
+            panel.close();
+        } finally {
+            service.destroy();
+        }
+    }
+
+    @Test public void progressBarsAndSeekBarMatchSelectedThemeColor() throws Exception {
+        var activity = org.robolectric.Robolectric.buildActivity(MainActivity.class).get();
+        activity.setTheme(R.style.MusicCloudTheme);
+        int defaultGreenPrimary = activity.getColor(R.color.music_primary);
+        int defaultGreenTrack = activity.getColor(R.color.music_secondary_container);
+
+        ThemeColors blueTheme = new ThemeColors(activity, "#3c6cb4");
+        NativeViews ui = new NativeViews(activity, blueTheme, () -> false);
+        int expectedPrimary = blueTheme.color(R.color.music_primary);
+        assertNotEquals(defaultGreenPrimary, expectedPrimary);
+
+        var linear = ui.linearProgress(R.color.music_surface_low);
+        assertEquals(expectedPrimary, linear.getIndicatorColor()[0]);
+        assertEquals(blueTheme.color(R.color.music_surface_low), linear.getTrackColor());
+        assertNotEquals(defaultGreenTrack, linear.getTrackColor());
+
+        var circular = ui.circularProgress();
+        assertEquals(expectedPrimary, circular.getIndicatorColor()[0]);
+
+        PlaybackScreen screen = new PlaybackScreen(ui, new CoverImages(MusicCloudApi.get(activity)), new PlaybackScreen.Actions() {
+            public void open(boolean o) {} public void toggle() {} public void skip(boolean n) {}
+            public void seek(long p) {} public void mode() {} public void favorite() {}
+            public void menu(android.view.View a) {} public void queue() {} public void retryLyrics() {}
+            public void toggleTranslation() {} public void toggleVisualizer() {} public void openArtists() {}
+            public void openAlbum() {} public void songDetails() {} public void songQuality() {}
+        });
+        var seekField = PlaybackScreen.class.getDeclaredField("seek");
+        seekField.setAccessible(true);
+        android.widget.SeekBar seek = (android.widget.SeekBar) seekField.get(screen);
+        assertEquals(expectedPrimary, seek.getProgressTintList().getDefaultColor());
+        assertEquals(expectedPrimary, seek.getThumbTintList().getDefaultColor());
+        assertNotNull(seek.getProgressBackgroundTintList());
+        assertNotNull(seek.getSecondaryProgressTintList());
+        assertNotEquals(activity.getColor(R.color.music_outline), seek.getProgressBackgroundTintList().getDefaultColor());
+    }
+
     private static final class Client implements TogetherWire.Sink {
         final TogetherWire wire;
         JSONObject state;

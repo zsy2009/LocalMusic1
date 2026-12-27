@@ -106,9 +106,7 @@ final class RegionPicker {
         area.addView(list, new FrameLayout.LayoutParams(FILL, FILL));
         LinearLayout status = ui.column();
         status.setGravity(Gravity.CENTER);
-        spinner = new CircularProgressIndicator(activity);
-        spinner.setIndeterminate(true);
-        spinner.setIndicatorColor(ui.color(R.color.music_primary));
+        spinner = ui.circularProgress();
         status.addView(spinner, new LinearLayout.LayoutParams(WRAP, WRAP));
         message = ui.text("", 15, R.color.music_on_variant);
         message.setGravity(Gravity.CENTER);

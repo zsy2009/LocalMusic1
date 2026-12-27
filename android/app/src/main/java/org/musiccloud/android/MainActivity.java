@@ -387,8 +387,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         recoveringLogin = false;
         LinearLayout status = ui.column();
         status.setGravity(Gravity.CENTER);
-        CircularProgressIndicator spinner = new CircularProgressIndicator(this);
-        spinner.setIndeterminate(true);
+        CircularProgressIndicator spinner = ui.circularProgress();
         status.addView(spinner);
         var label = ui.text(username == null ? "正在恢复登录…" : "正在登录…", 16, R.color.music_on_variant);
         label.setGravity(Gravity.CENTER);
@@ -1016,9 +1015,9 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         action(menu, "选择歌曲", () -> select(row));
         TogetherPlayer p = room();
         if (p != null) {
-            if (p.can("add")) action(menu,"一起听 · 点歌", () -> p.command("ADD","song_id",song.id()));
-            if (p.can("manage")) action(menu,"一起听 · 下一首", () -> p.command("PLAY_NEXT","song_id",song.id()));
-            if (p.can("skip")) action(menu,"一起听 · 立即播放", () -> p.command("PLAY","song_id",song.id()));
+            if (p.can("add")) action(menu, "一起听 · 点歌（排到队尾）", () -> p.command("ADD", "song_id", song.id()));
+            if (p.can("manage")) action(menu, "一起听 · 下一首插播", () -> p.command("PLAY_NEXT", "song_id", song.id()));
+            if (p.can("skip")) action(menu, "一起听 · 立即播放", () -> p.command("PLAY", "song_id", song.id()));
         }
         action(menu, "下载歌曲", () -> downloads.single(song, preferredQuality()));
         action(menu, liked.containsKey(song.id()) ? "取消喜欢" : "喜欢", () -> toggleFavorite(song));

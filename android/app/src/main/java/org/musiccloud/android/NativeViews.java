@@ -18,6 +18,7 @@ import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 
 import androidx.core.view.ViewCompat;
@@ -26,6 +27,8 @@ import androidx.core.graphics.ColorUtils;
 
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import com.google.android.material.progressindicator.CircularProgressIndicator;
+import com.google.android.material.progressindicator.LinearProgressIndicator;
 import com.google.android.material.textfield.TextInputEditText;
 import com.google.android.material.textfield.TextInputLayout;
 
@@ -201,6 +204,39 @@ final class NativeViews {
         view.setClipToOutline(true);
         view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         return view;
+    }
+
+    void styleSeekBar(SeekBar seek) {
+        ColorStateList active = actionColors();
+        int track = ColorUtils.blendARGB(color(R.color.music_surface_high), color(R.color.music_outline), .38f);
+        int secondary = ColorUtils.setAlphaComponent(color(R.color.music_primary), 96);
+        seek.setProgressTintList(active);
+        seek.setThumbTintList(active);
+        seek.setSecondaryProgressTintList(ColorStateList.valueOf(secondary));
+        seek.setProgressBackgroundTintList(ColorStateList.valueOf(track));
+        seek.setSplitTrack(false);
+        if (seek.getBackground() instanceof RippleDrawable ripple) {
+            ((RippleDrawable) ripple.mutate()).setColor(
+                    ColorStateList.valueOf(ColorUtils.setAlphaComponent(color(R.color.music_primary), 48)));
+        }
+    }
+
+    LinearProgressIndicator linearProgress(int trackRole) {
+        LinearProgressIndicator bar = new LinearProgressIndicator(context);
+        bar.setIndicatorColor(color(R.color.music_primary));
+        bar.setTrackColor(color(trackRole));
+        bar.setTrackStopIndicatorSize(0);
+        bar.setIndicatorTrackGapSize(0);
+        bar.setTrackCornerRadius(dp(4));
+        return bar;
+    }
+
+    CircularProgressIndicator circularProgress() {
+        CircularProgressIndicator spinner = new CircularProgressIndicator(context);
+        spinner.setIndeterminate(true);
+        spinner.setIndicatorColor(color(R.color.music_primary));
+        spinner.setTrackColor(Color.TRANSPARENT);
+        return spinner;
     }
 
     TextInputLayout field(String hint, int type, String initial) {

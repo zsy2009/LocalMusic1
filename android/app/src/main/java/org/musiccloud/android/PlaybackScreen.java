@@ -113,12 +113,9 @@ final class PlaybackScreen {
         mini.setBackground(ui.surface(R.color.music_surface_high, 20));
         mini.setClipToOutline(true);
         mini.setVisibility(View.GONE);
-        miniProgress = new LinearProgressIndicator(ui.context);
-        miniProgress.setIndicatorColor(ui.color(R.color.music_primary));
-        miniProgress.setTrackColor(ui.color(R.color.music_surface_low));
+        miniProgress = ui.linearProgress(R.color.music_surface_low);
         miniProgress.setTrackThickness(ui.dp(3));
-        miniProgress.setTrackStopIndicatorSize(0);
-        miniProgress.setIndicatorTrackGapSize(0);
+        miniProgress.setTrackCornerRadius(0);
         miniProgress.setMax(1000);
         LinearLayout strip = ui.row();
         strip.setPadding(ui.dp(10), ui.dp(3), ui.dp(3), ui.dp(3));
@@ -276,8 +273,7 @@ final class PlaybackScreen {
         controls.addView(fullRhythm, rhythmParams);
         seek = new SeekBar(ui.context);
         seek.setMax(1000);
-        seek.setProgressTintList(ColorStateList.valueOf(ui.color(R.color.music_primary)));
-        seek.setThumbTintList(ColorStateList.valueOf(ui.color(R.color.music_primary)));
+        ui.styleSeekBar(seek);
         seek.setContentDescription("播放进度");
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onStartTrackingTouch(SeekBar bar) { dragging = true; }

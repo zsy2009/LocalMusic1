@@ -1,6 +1,6 @@
 # Together V1.0 开发进度
 
-当前集成分支为 `feature/together`。**2026-12-28（UTC+8）MusicCloud 2.2.0 Beta 已双渠道发布**：标签 `v2.2.0` 指向 `aaca648`，GitHub Latest 与 App 内清单均为 2.2.0（versionCode 35）。中继 Upgrade 补丁已由运维应用，公网 WSS 101 + AUTH_REQUIRED 通过，`backend/data/together.disabled` 已移除，Web 一起听对已登录用户开放。main 分支未改动，仍为 2.1.11 提交。
+当前集成分支为 `feature/together`（已推送远端同名分支；`main` 保持 `2.1.11` 未动）。**2026-12-28（UTC+8）MusicCloud 2.2.1 Beta（versionCode 36）已在 2.2.0 Beta 上线基础上完成双渠道更新发布**：重做 Android「一起听」为固定顶底 + 原生封面播放列表 + Telegram 风格气泡聊天（含底部内嵌输入与「↓ 最新消息」悬浮回底），并修复全应用进度条/拖动条在自定义主题色下残留默认绿色的问题，Android 与跨端全量测试 `39/39` 零跳过通过。
 
 ## 2.2.0 Beta 上线记录（2026-12-28 UTC+8）
 

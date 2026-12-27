@@ -1,5 +1,10 @@
 # Together V1.0 本地验收报告
 
+## 2.2.1 Beta 界面重设计与主题色修复验证（2026-12-28 UTC+8）
+
+- **Android 与跨端全量测试 `39/39` 通过（`0` 失败、`0` 错误、`0` 跳过）**：新增 `playlistAndTelegramChatKeepPinnedFooterAndJumpToLatest`（验证 40 首长队列独立 `RecyclerView`、顶底栏固定、Telegram 风格三种消息气泡、状态刷新不丢输入草稿、上滑浮现「↓ 最新消息」与新消息计数及点击回底）与 `progressBarsAndSeekBarMatchSelectedThemeColor`（验证切换至蓝色 `#3c6cb4` 等主题后，播放页 `SeekBar` 的进度/滑块/底轨/缓冲轨及 `LinearProgressIndicator`、`CircularProgressIndicator` 均跟随 `ThemeColors`、不再残留默认绿色）。
+- **构建与签名**：`versionName=2.2.1`、`versionCode=36`，`:app:assembleDebug` 与 `:app:assembleRelease` 均通过，与线上 `2.2.0`/`2.1.11` 使用同一正式签名证书，DEX 内置主机为 `music.yuzusoft.cn`。
+
 ## 2.2.0 Beta 上线验证（2026-12-28 UTC+8）
 
 |环节|结果|环境|

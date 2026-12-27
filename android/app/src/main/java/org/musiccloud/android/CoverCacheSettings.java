@@ -185,7 +185,7 @@ final class CoverCacheSettings implements AutoCloseable {
         if (progress != null || download != null || activity.isDestroyed()) return;
         LinearLayout form = ui.form();
         form.addView(ui.text("正在处理…", 14, R.color.music_on_variant));
-        LinearProgressIndicator bar = new LinearProgressIndicator(activity);
+        LinearProgressIndicator bar = ui.linearProgress(R.color.music_surface_low);
         bar.setIndeterminate(true);
         ui.add(form, bar, 12);
         AlertDialog dialog = ui.dialog(title).setView(form).setCancelable(false).show();
@@ -243,7 +243,7 @@ final class CoverCacheSettings implements AutoCloseable {
             LinearLayout form = ui.form();
             label = ui.text("正在读取服务器曲库…", 14, R.color.music_on_variant);
             form.addView(label);
-            bar = new LinearProgressIndicator(activity);
+            bar = ui.linearProgress(R.color.music_surface_low);
             bar.setIndeterminate(true);
             ui.add(form, bar, 12);
             AlertDialog visible = ui.dialog("下载封面").setView(form)

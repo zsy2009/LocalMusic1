@@ -219,7 +219,7 @@ final class AppUpdates {
     private void showProgress(UpdateDownloadService.Progress value) {
         LinearLayout form = activity.ui.form();
         TextView label = activity.ui.text("", 14, R.color.music_on_variant);
-        LinearProgressIndicator bar = new LinearProgressIndicator(activity);
+        LinearProgressIndicator bar = activity.ui.linearProgress(R.color.music_surface_low);
         form.addView(label);
         activity.ui.add(form, bar, 12);
         show(activity.ui.dialog(activity.getString(R.string.update_downloading)).setView(form)

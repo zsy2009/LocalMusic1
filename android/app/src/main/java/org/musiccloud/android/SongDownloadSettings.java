@@ -301,8 +301,7 @@ final class SongDownloadSettings {
                 TextView detail = ui.text("", 13, R.color.music_on_variant);
                 NativeViews.truncate(detail, 2);
                 ui.add(row, detail, 3);
-                LinearProgressIndicator bar = new LinearProgressIndicator(activity);
-                bar.setIndicatorColor(ui.color(R.color.music_primary));
+                LinearProgressIndicator bar = ui.linearProgress(R.color.music_surface_low);
                 ui.add(row, bar, 6);
             }
             Item item = getItem(position);

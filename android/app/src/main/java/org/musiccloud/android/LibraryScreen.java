@@ -250,9 +250,7 @@ final class LibraryScreen {
         LinearLayout message = ui.column();
         message.setGravity(Gravity.CENTER);
         message.setPadding(ui.dp(20), 0, ui.dp(20), 0);
-        spinner = new CircularProgressIndicator(ui.context);
-        spinner.setIndeterminate(true);
-        spinner.setIndicatorColor(ui.color(R.color.music_primary));
+        spinner = ui.circularProgress();
         status = ui.text("", 15, R.color.music_on_variant);
         status.setGravity(Gravity.CENTER);
         message.addView(spinner);
