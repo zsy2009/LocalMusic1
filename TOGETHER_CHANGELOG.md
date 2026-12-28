@@ -1,5 +1,10 @@
 # Together V1.0 候选版本变更记录
 
+## MusicCloud 2.2.2 Beta
+
+- Android 版本升至 `2.2.2`（`versionCode 37`，保留 `Beta` 标识）。
+- 修复 `MusicCloudDialogBuilder` 中长内容弹窗在底部按钮纵向堆叠时被 AppCompat `ButtonBarLayout` `16dp` 最小高度截断的问题，收紧 `TogetherDialog` 面板高度比例至 `56%`（上限 `440dp`），并在 `AppUpdates` 中支持 Markdown 排版展示更新说明；新增三按钮长弹窗防截断回归单测（Android 全量测试增至 40 项）。
+
 ## MusicCloud 2.2.1 Beta
 
 - Android 版本升至 `2.2.1`（`versionCode 36`，保留 `Beta` 标识）。

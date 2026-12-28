@@ -5,11 +5,14 @@ import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.util.DisplayMetrics;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.CheckedTextView;
+import android.widget.FrameLayout;
 import android.widget.ListView;
 import android.widget.TextView;
 
@@ -67,6 +70,29 @@ final class MusicCloudDialogBuilder extends MaterialAlertDialogBuilder {
     @Override public AlertDialog create() {
         AlertDialog dialog = super.create();
         dialog.create();
+        Window window = dialog.getWindow();
+        if (window != null) {
+            DisplayMetrics dm = getContext().getResources().getDisplayMetrics();
+            window.setLayout(Math.min(ui.dp(560), dm.widthPixels), ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+        // Prevent AppCompat ButtonBarLayout's 16dp peek minimumHeight from clipping stacked buttons
+        // when contentPanel or customPanel fills the dialog height.
+        View buttonPanel = dialog.findViewById(androidx.appcompat.R.id.buttonPanel);
+        if (buttonPanel instanceof ViewGroup group && group.getChildCount() == 1) {
+            View bar = group.getChildAt(0);
+            ViewGroup.LayoutParams barParams = bar.getLayoutParams();
+            group.removeViewAt(0);
+            FrameLayout guard = new FrameLayout(getContext()) {
+                @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                    super.onMeasure(widthSpec, heightSpec);
+                    int cap = getResources().getDisplayMetrics().heightPixels * 2 / 5;
+                    setMinimumHeight(Math.min(getMeasuredHeight(), cap));
+                }
+            };
+            guard.addView(bar, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            group.addView(guard, barParams);
+        }
         colorText(dialog.findViewById(androidx.appcompat.R.id.alertTitle));
         colorText(dialog.findViewById(android.R.id.message));
         colorButton(dialog.getButton(DialogInterface.BUTTON_POSITIVE));

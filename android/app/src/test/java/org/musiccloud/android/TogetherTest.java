@@ -225,6 +225,55 @@ public class TogetherTest {
         assertNotEquals(activity.getColor(R.color.music_outline), seek.getProgressBackgroundTintList().getDefaultColor());
     }
 
+    @Test public void longThreeButtonDialogNeverClipsStackedButtons() {
+        var activity = org.robolectric.Robolectric.buildActivity(MainActivity.class).get();
+        activity.setTheme(R.style.MusicCloudTheme);
+        NativeViews ui = new NativeViews(activity, new ThemeColors(activity, "#3c6cb4"), () -> false);
+
+        StringBuilder longNotes = new StringBuilder();
+        for (int i = 1; i <= 40; i++) {
+            longNotes.append("• 第 ").append(i).append(" 条更新说明：长内容测试确保底部三个操作按钮完整显示不被挤压截断。\n");
+        }
+        var dialog = ui.dialog("发现新版本")
+                .setMessage(longNotes.toString())
+                .setNeutralButton(R.string.update_ignore_version, null)
+                .setNegativeButton(R.string.update_skip, null)
+                .setPositiveButton(R.string.update_install, null)
+                .create();
+        dialog.show();
+
+        android.view.View parentPanel = dialog.findViewById(androidx.appcompat.R.id.parentPanel);
+        android.view.View buttonPanel = dialog.findViewById(androidx.appcompat.R.id.buttonPanel);
+        android.view.View contentPanel = dialog.findViewById(androidx.appcompat.R.id.contentPanel);
+        assertNotNull(parentPanel);
+        assertNotNull(buttonPanel);
+        assertNotNull(contentPanel);
+
+        // Constrain to a compact 320dp x 580dp viewport so the 3 buttons stack vertically
+        int w = ui.dp(320);
+        int h = ui.dp(580);
+        parentPanel.measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(w, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(h, android.view.View.MeasureSpec.AT_MOST));
+        parentPanel.layout(0, 0, parentPanel.getMeasuredWidth(), parentPanel.getMeasuredHeight());
+
+        var positive = dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE);
+        var negative = dialog.getButton(android.content.DialogInterface.BUTTON_NEGATIVE);
+        var neutral = dialog.getButton(android.content.DialogInterface.BUTTON_NEUTRAL);
+
+        assertTrue(parentPanel.getMeasuredHeight() <= h);
+        assertTrue(contentPanel.getBottom() <= buttonPanel.getTop());
+        assertTrue(buttonPanel.getBottom() <= parentPanel.getHeight());
+        // ButtonBarLayout's full height must fit inside buttonPanel (no 16dp peek clipping)
+        android.view.View bar = (android.view.View) positive.getParent();
+        assertTrue("Stacked button bar must not exceed buttonPanel height",
+                bar.getMeasuredHeight() <= buttonPanel.getHeight());
+        assertTrue(positive.getBottom() <= bar.getHeight());
+        assertTrue(negative.getBottom() <= bar.getHeight());
+        assertTrue(neutral.getBottom() <= bar.getHeight());
+        dialog.dismiss();
+    }
+
     private static final class Client implements TogetherWire.Sink {
         final TogetherWire wire;
         JSONObject state;

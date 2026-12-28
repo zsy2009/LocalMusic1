@@ -13,6 +13,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.text.SpannableStringBuilder;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -189,8 +190,11 @@ final class AppUpdates {
 
     private void showAvailable(UpdatePackage release) {
         offered = true;
+        SpannableStringBuilder details = new SpannableStringBuilder(
+                activity.getString(R.string.update_details, BuildConfig.VERSION_NAME, release.version(), ""));
+        details.append(MessageScreens.markdown(release.notes()));
         show(activity.ui.dialog(activity.getString(R.string.update_available))
-                .setMessage(activity.getString(R.string.update_details, BuildConfig.VERSION_NAME, release.version(), release.notes()))
+                .setMessage(details)
                 .setNeutralButton(R.string.update_ignore_version,
                         (ignored, choice) -> preferences.edit().putInt(IGNORED, release.code()).apply())
                 .setNegativeButton(R.string.update_skip, null)

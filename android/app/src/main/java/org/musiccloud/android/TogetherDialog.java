@@ -162,7 +162,7 @@ final class TogetherDialog {
         roomRoot = new LinearLayout(activity) {
             @Override protected void onMeasure(int widthSpec, int heightSpec) {
                 int screenH = getResources().getDisplayMetrics().heightPixels;
-                int preferred = Math.max(ui.dp(360), Math.round(screenH * 0.72f));
+                int preferred = Math.min(ui.dp(440), Math.max(ui.dp(280), Math.round(screenH * 0.56f)));
                 int mode = MeasureSpec.getMode(heightSpec);
                 int size = MeasureSpec.getSize(heightSpec);
                 int target = mode == MeasureSpec.EXACTLY ? size

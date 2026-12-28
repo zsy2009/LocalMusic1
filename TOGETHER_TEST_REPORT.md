@@ -1,5 +1,10 @@
 # Together V1.0 本地验收报告
 
+## 2.2.2 Beta 弹窗防截断与高度优化验证（2026-12-28 UTC+8）
+
+- **Android 单测增至 `40` 项通过（`0` 失败、`0` 错误）**：新增 `longThreeButtonDialogNeverClipsStackedButtons`，在 `320dp × 580dp` 紧凑视口下验证 40 行更新说明 + 三个纵向堆叠按钮（忽略此版本 / 跳过 / 立即更新）完整保留在 `buttonPanel` 与 `parentPanel` 内不被截断，正文滚动区位于按钮区上方。
+- **构建与签名**：`versionName=2.2.2`、`versionCode=37`，`:app:assembleRelease` 与正式签名校验通过。
+
 ## 2.2.1 Beta 界面重设计与主题色修复验证（2026-12-28 UTC+8）
 
 - **Android 与跨端全量测试 `39/39` 通过（`0` 失败、`0` 错误、`0` 跳过）**：新增 `playlistAndTelegramChatKeepPinnedFooterAndJumpToLatest`（验证 40 首长队列独立 `RecyclerView`、顶底栏固定、Telegram 风格三种消息气泡、状态刷新不丢输入草稿、上滑浮现「↓ 最新消息」与新消息计数及点击回底）与 `progressBarsAndSeekBarMatchSelectedThemeColor`（验证切换至蓝色 `#3c6cb4` 等主题后，播放页 `SeekBar` 的进度/滑块/底轨/缓冲轨及 `LinearProgressIndicator`、`CircularProgressIndicator` 均跟随 `ThemeColors`、不再残留默认绿色）。
