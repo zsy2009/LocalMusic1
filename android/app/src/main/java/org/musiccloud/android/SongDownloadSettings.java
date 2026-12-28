@@ -189,6 +189,8 @@ final class SongDownloadSettings {
             retry.setVisibility(View.GONE);
             ui.add(form, buttons, 4);
             ListView list = new ListView(activity);
+            ui.styleListView(list);
+            list.setDivider(null);
             list.setAdapter(this);
             list.setOnItemClickListener((parent, row, position, id) -> details(getItem(position)));
             int height = Math.min(ui.dp(360), activity.getResources().getDisplayMetrics().heightPixels / 2);

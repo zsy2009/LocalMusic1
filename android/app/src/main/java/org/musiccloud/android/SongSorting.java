@@ -97,6 +97,7 @@ final class SongSorting {
         MaterialRadioButton button = new MaterialRadioButton(ui.context);
         button.setId(View.generateViewId());
         button.setText(label);
+        ui.styleCompound(button);
         group.addView(button);
         return button;
     }

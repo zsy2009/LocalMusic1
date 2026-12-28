@@ -1,5 +1,10 @@
 # Together V1.0 本地验收报告
 
+## 2.2.3 Beta 全应用进度条与控件主题色一致性验证（2026-12-28 UTC+8）
+
+- **Android 单测 `40` 项全部通过（`0` 失败、`0` 错误）**：升级主题色断言，验证在自定义主题（如 `#3c6cb4` 蓝色）下，所有 `LinearProgressIndicator`、`CircularProgressIndicator`、`SeekBar` 的主色与同色系透明底轨色、通知栏 `ThemeColors.current()` 主题色、`MaterialRadioButton` 勾选色及 `EditText` 选中高亮色均严格匹配当前主题，零默认绿色泄漏。
+- **构建与签名**：`versionName=2.2.3`、`versionCode=38`，`:app:assembleRelease` 与正式签名校验通过。
+
 ## 2.2.2 Beta 弹窗防截断与高度优化验证（2026-12-28 UTC+8）
 
 - **Android 单测增至 `40` 项通过（`0` 失败、`0` 错误）**：新增 `longThreeButtonDialogNeverClipsStackedButtons`，在 `320dp × 580dp` 紧凑视口下验证 40 行更新说明 + 三个纵向堆叠按钮（忽略此版本 / 跳过 / 立即更新）完整保留在 `buttonPanel` 与 `parentPanel` 内不被截断，正文滚动区位于按钮区上方。

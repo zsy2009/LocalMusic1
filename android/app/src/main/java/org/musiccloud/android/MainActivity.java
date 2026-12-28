@@ -207,7 +207,9 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         }
 
         root = new FrameLayout(this);
-        root.setBackgroundColor(ui.color(R.color.music_surface));
+        int surfaceColor = ui.color(R.color.music_surface);
+        root.setBackgroundColor(surfaceColor);
+        getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(surfaceColor));
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
             Insets padding = insets.getInsets(WindowInsetsCompat.Type.systemBars()
@@ -452,7 +454,10 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         toolbar.setTitle(R.string.app_name);
         toolbar.setTitleTextAppearance(this, com.google.android.material.R.style.TextAppearance_Material3_TitleMedium);
         toolbar.setTitleTextColor(ui.color(R.color.music_on_surface));
-        var listen = toolbar.getMenu().add("一起听").setVisible(false)
+        android.text.SpannableString listenLabel = new android.text.SpannableString("一起听");
+        listenLabel.setSpan(new android.text.style.ForegroundColorSpan(ui.color(R.color.music_primary)),
+                0, listenLabel.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        var listen = toolbar.getMenu().add(listenLabel).setVisible(false)
                 .setOnMenuItemClickListener(item -> { together(); return true; });
         listen.setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_IF_ROOM);
         togetherEnabled = false;
@@ -460,9 +465,12 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
             togetherEnabled = enabled;
             listen.setVisible(enabled || room() != null);
         }, ignored -> { });
-        toolbar.getMenu().add(R.string.refresh).setIcon(R.drawable.ic_refresh)
-                .setOnMenuItemClickListener(item -> { refreshVisible(); return true; })
-                .setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_IF_ROOM);
+        var refreshItem = toolbar.getMenu().add(R.string.refresh).setIcon(R.drawable.ic_refresh)
+                .setOnMenuItemClickListener(item -> { refreshVisible(); return true; });
+        refreshItem.setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_IF_ROOM);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            refreshItem.setIconTintList(ColorStateList.valueOf(ui.color(R.color.music_on_surface)));
+        }
         home.addView(toolbar, new LinearLayout.LayoutParams(FILL, ui.dp(48)));
         pages = new FrameLayout(this);
         pages.addView(library.view, new FrameLayout.LayoutParams(FILL, FILL));
@@ -476,8 +484,13 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         navigation.setBackgroundColor(ui.color(R.color.music_surface));
         navigation.setElevation(0);
         navigation.setItemActiveIndicatorColor(ColorStateList.valueOf(ui.color(R.color.music_primary_container)));
-        navigation.setItemTextColor(ColorStateList.valueOf(ui.color(R.color.music_on_surface)));
-        navigation.setItemIconTintList(ColorStateList.valueOf(ui.color(R.color.music_on_surface)));
+        int[][] navStates = { new int[] { android.R.attr.state_checked }, new int[0] };
+        navigation.setItemIconTintList(new ColorStateList(navStates,
+                new int[] { ui.color(R.color.music_on_primary_container), ui.color(R.color.music_on_variant) }));
+        navigation.setItemTextColor(new ColorStateList(navStates,
+                new int[] { ui.color(R.color.music_on_surface), ui.color(R.color.music_on_variant) }));
+        navigation.setItemRippleColor(ColorStateList.valueOf(
+                androidx.core.graphics.ColorUtils.setAlphaComponent(ui.color(R.color.music_primary), 36)));
         navigation.getMenu().add(0, R.id.nav_library, 0, R.string.library).setIcon(R.drawable.ic_library);
         navigation.getMenu().add(0, R.id.nav_favorites, 1, R.string.favorites).setIcon(R.drawable.ic_favorite);
         navigation.getMenu().add(0, R.id.nav_account, 2, R.string.account).setIcon(R.drawable.ic_person);
@@ -822,7 +835,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         for (long id : visibleSongIds) if (selectedSongs.contains(id)) ids.add(id);
         long source = collectionId();
         int revision = selectionRevision;
-        PopupMenu menu = new PopupMenu(this, anchor);
+        NativeViews.Popup menu = ui.popup(anchor);
         action(menu, "加入歌单", () -> extras.choosePlaylist(id -> batchSongs(id, "add", ids, revision)));
         action(menu, "批量下载", () -> {
             List<MusicCatalog.Song> chosen = new ArrayList<>();
@@ -1011,7 +1024,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
             return;
         }
         MusicCatalog.Song song = row.song();
-        PopupMenu menu = new PopupMenu(this, anchor);
+        NativeViews.Popup menu = ui.popup(anchor);
         action(menu, "选择歌曲", () -> select(row));
         TogetherPlayer p = room();
         if (p != null) {
@@ -1413,16 +1426,13 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
     @Override public void menu(View anchor) {
         if (current == null) return;
         MusicCatalog.Song song = current;
-        PopupMenu menu = new PopupMenu(this, anchor);
+        NativeViews.Popup menu = ui.popup(anchor);
         if (togetherEnabled || room() != null) action(menu, "一起听", this::together);
         if (playback.lyricsVisible()) {
             int sequence = lyricRequest;
-            menu.getMenu().add("复制歌词")
-                    .setEnabled(!playback.lyricsText().isEmpty())
-                    .setOnMenuItemClickListener(item -> {
-                        if (sequence == lyricRequest) copyLyrics();
-                        return true;
-                    });
+            menu.add("复制歌词", !playback.lyricsText().isEmpty(), () -> {
+                if (sequence == lyricRequest) copyLyrics();
+            });
         }
         action(menu, getString(R.string.locate_track), this::locate);
         action(menu, "加入歌单", () -> extras.addToPlaylist(song));
@@ -1537,8 +1547,8 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) notify("歌词已复制");
     }
 
-    static void action(PopupMenu menu, String label, Runnable run) {
-        menu.getMenu().add(label).setOnMenuItemClickListener(item -> { run.run(); return true; });
+    static void action(NativeViews.Popup menu, String label, Runnable run) {
+        menu.add(label, run);
     }
 
     String preferredQuality() { return prefs.getString("quality", "original"); }

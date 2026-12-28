@@ -200,13 +200,26 @@ public class TogetherTest {
         int expectedPrimary = blueTheme.color(R.color.music_primary);
         assertNotEquals(defaultGreenPrimary, expectedPrimary);
 
-        var linear = ui.linearProgress(R.color.music_surface_low);
+        var linear = ui.linearProgress();
         assertEquals(expectedPrimary, linear.getIndicatorColor()[0]);
-        assertEquals(blueTheme.color(R.color.music_surface_low), linear.getTrackColor());
+        assertEquals(androidx.core.graphics.ColorUtils.setAlphaComponent(expectedPrimary, 56), linear.getTrackColor());
         assertNotEquals(defaultGreenTrack, linear.getTrackColor());
 
         var circular = ui.circularProgress();
         assertEquals(expectedPrimary, circular.getIndicatorColor()[0]);
+
+        activity.getSharedPreferences("native_preferences", android.content.Context.MODE_PRIVATE)
+                .edit().putString("theme", "#3c6cb4").apply();
+        assertEquals(expectedPrimary, ThemeColors.current(activity).color(R.color.music_primary));
+
+        var radio = new com.google.android.material.radiobutton.MaterialRadioButton(activity);
+        ui.styleCompound(radio);
+        assertEquals(expectedPrimary, radio.getButtonTintList().getColorForState(
+                new int[]{android.R.attr.state_checked}, 0));
+
+        var field = ui.field("搜索", android.text.InputType.TYPE_CLASS_TEXT, "abc");
+        assertEquals(androidx.core.graphics.ColorUtils.setAlphaComponent(expectedPrimary, 72),
+                field.getEditText().getHighlightColor());
 
         PlaybackScreen screen = new PlaybackScreen(ui, new CoverImages(MusicCloudApi.get(activity)), new PlaybackScreen.Actions() {
             public void open(boolean o) {} public void toggle() {} public void skip(boolean n) {}
@@ -220,9 +233,10 @@ public class TogetherTest {
         android.widget.SeekBar seek = (android.widget.SeekBar) seekField.get(screen);
         assertEquals(expectedPrimary, seek.getProgressTintList().getDefaultColor());
         assertEquals(expectedPrimary, seek.getThumbTintList().getDefaultColor());
-        assertNotNull(seek.getProgressBackgroundTintList());
-        assertNotNull(seek.getSecondaryProgressTintList());
-        assertNotEquals(activity.getColor(R.color.music_outline), seek.getProgressBackgroundTintList().getDefaultColor());
+        assertEquals(androidx.core.graphics.ColorUtils.setAlphaComponent(expectedPrimary, 64),
+                seek.getProgressBackgroundTintList().getDefaultColor());
+        assertEquals(androidx.core.graphics.ColorUtils.setAlphaComponent(expectedPrimary, 112),
+                seek.getSecondaryProgressTintList().getDefaultColor());
     }
 
     @Test public void longThreeButtonDialogNeverClipsStackedButtons() {

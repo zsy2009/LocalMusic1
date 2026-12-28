@@ -152,6 +152,7 @@ final class AccountScreen {
                 new int[] { ui.color(R.color.music_primary), ui.color(R.color.music_surface_high) }));
         setting.setThumbTintList(new ColorStateList(new int[][] { new int[] { android.R.attr.state_checked }, new int[0] },
                 new int[] { ui.color(R.color.music_on_primary), ui.color(R.color.music_on_variant) }));
+        ui.tintRipple(setting.getBackground());
         ui.add(group, setting, 0);
         return setting;
     }

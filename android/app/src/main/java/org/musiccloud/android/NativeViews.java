@@ -3,8 +3,12 @@ package org.musiccloud.android;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.res.ColorStateList;
+import android.graphics.BlendMode;
+import android.graphics.BlendModeColorFilter;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
@@ -14,9 +18,14 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.animation.DecelerateInterpolator;
+import android.widget.BaseAdapter;
+import android.widget.CompoundButton;
+import android.widget.EditText;
 import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ListPopupWindow;
+import android.widget.ListView;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
@@ -32,6 +41,8 @@ import com.google.android.material.progressindicator.LinearProgressIndicator;
 import com.google.android.material.textfield.TextInputEditText;
 import com.google.android.material.textfield.TextInputLayout;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.function.Consumer;
 import java.util.function.BooleanSupplier;
 
@@ -207,28 +218,29 @@ final class NativeViews {
     }
 
     void styleSeekBar(SeekBar seek) {
+        int primary = color(R.color.music_primary);
         ColorStateList active = actionColors();
-        int track = ColorUtils.blendARGB(color(R.color.music_surface_high), color(R.color.music_outline), .38f);
-        int secondary = ColorUtils.setAlphaComponent(color(R.color.music_primary), 96);
         seek.setProgressTintList(active);
         seek.setThumbTintList(active);
-        seek.setSecondaryProgressTintList(ColorStateList.valueOf(secondary));
-        seek.setProgressBackgroundTintList(ColorStateList.valueOf(track));
+        seek.setSecondaryProgressTintList(ColorStateList.valueOf(ColorUtils.setAlphaComponent(primary, 112)));
+        seek.setProgressBackgroundTintList(ColorStateList.valueOf(ColorUtils.setAlphaComponent(primary, 64)));
         seek.setSplitTrack(false);
-        if (seek.getBackground() instanceof RippleDrawable ripple) {
-            ((RippleDrawable) ripple.mutate()).setColor(
-                    ColorStateList.valueOf(ColorUtils.setAlphaComponent(color(R.color.music_primary), 48)));
-        }
+        tintRipple(seek.getBackground());
     }
 
-    LinearProgressIndicator linearProgress(int trackRole) {
+    LinearProgressIndicator linearProgress() {
+        int primary = color(R.color.music_primary);
         LinearProgressIndicator bar = new LinearProgressIndicator(context);
-        bar.setIndicatorColor(color(R.color.music_primary));
-        bar.setTrackColor(color(trackRole));
+        bar.setIndicatorColor(primary);
+        bar.setTrackColor(ColorUtils.setAlphaComponent(primary, 56));
         bar.setTrackStopIndicatorSize(0);
         bar.setIndicatorTrackGapSize(0);
         bar.setTrackCornerRadius(dp(4));
         return bar;
+    }
+
+    LinearProgressIndicator linearProgress(int ignoredTrackRole) {
+        return linearProgress();
     }
 
     CircularProgressIndicator circularProgress() {
@@ -237,6 +249,121 @@ final class NativeViews {
         spinner.setIndicatorColor(color(R.color.music_primary));
         spinner.setTrackColor(Color.TRANSPARENT);
         return spinner;
+    }
+
+    void tintRipple(Drawable background) {
+        if (background instanceof RippleDrawable ripple) {
+            ((RippleDrawable) ripple.mutate()).setColor(
+                    ColorStateList.valueOf(ColorUtils.setAlphaComponent(color(R.color.music_primary), 42)));
+        }
+    }
+
+    void styleCompound(CompoundButton button) {
+        button.setTextColor(color(R.color.music_on_surface));
+        button.setButtonTintList(selectionColors());
+        tintRipple(button.getBackground());
+    }
+
+    void styleEditText(EditText input) {
+        int primary = color(R.color.music_primary);
+        input.setTextColor(color(R.color.music_on_surface));
+        input.setHighlightColor(ColorUtils.setAlphaComponent(primary, 72));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            var filter = new BlendModeColorFilter(primary, BlendMode.SRC_IN);
+            Drawable cursor = input.getTextCursorDrawable();
+            if (cursor != null) {
+                cursor = cursor.mutate();
+                cursor.setColorFilter(filter);
+                input.setTextCursorDrawable(cursor);
+            } else {
+                GradientDrawable line = new GradientDrawable();
+                line.setSize(Math.max(2, dp(2)), dp(18));
+                line.setColor(primary);
+                input.setTextCursorDrawable(line);
+            }
+            Drawable center = input.getTextSelectHandle();
+            if (center != null) { center = center.mutate(); center.setColorFilter(filter); input.setTextSelectHandle(center); }
+            Drawable left = input.getTextSelectHandleLeft();
+            if (left != null) { left = left.mutate(); left.setColorFilter(filter); input.setTextSelectHandleLeft(left); }
+            Drawable right = input.getTextSelectHandleRight();
+            if (right != null) { right = right.mutate(); right.setColorFilter(filter); input.setTextSelectHandleRight(right); }
+        }
+    }
+
+    void styleListView(ListView list) {
+        list.setSelector(new RippleDrawable(
+                ColorStateList.valueOf(ColorUtils.setAlphaComponent(color(R.color.music_primary), 42)),
+                null, new ColorDrawable(Color.WHITE)));
+    }
+
+    Popup popup(View anchor) { return new Popup(anchor); }
+
+    final class Popup {
+        private record Item(String label, boolean enabled, Runnable action) { }
+        private final View anchor;
+        private final List<Item> items = new ArrayList<>();
+
+        Popup(View anchor) { this.anchor = anchor; }
+
+        void add(String label, Runnable action) { add(label, true, action); }
+
+        void add(String label, boolean enabled, Runnable action) {
+            items.add(new Item(label, enabled, action));
+        }
+
+        ListPopupWindow show() {
+            if (items.isEmpty()) return null;
+            ListPopupWindow window = new ListPopupWindow(context);
+            window.setAnchorView(anchor);
+            window.setModal(true);
+            window.setBackgroundDrawable(surface(R.color.music_surface_high, 16));
+            BaseAdapter adapter = new BaseAdapter() {
+                @Override public int getCount() { return items.size(); }
+                @Override public Item getItem(int position) { return items.get(position); }
+                @Override public long getItemId(int position) { return position; }
+                @Override public boolean isEnabled(int position) { return items.get(position).enabled(); }
+                @Override public View getView(int position, View recycled, ViewGroup parent) {
+                    TextView row = recycled instanceof TextView existing ? existing
+                            : text("", 15, R.color.music_on_surface);
+                    if (recycled == null) {
+                        row.setMinHeight(dp(46));
+                        row.setGravity(Gravity.CENTER_VERTICAL);
+                        row.setPaddingRelative(dp(18), dp(8), dp(18), dp(8));
+                        truncate(row, 1);
+                    }
+                    Item item = getItem(position);
+                    row.setText(item.label());
+                    row.setEnabled(item.enabled());
+                    row.setTextColor(item.enabled() ? color(R.color.music_on_surface)
+                            : ColorUtils.setAlphaComponent(color(R.color.music_on_surface), 100));
+                    return row;
+                }
+            };
+            window.setAdapter(adapter);
+            int maxWidth = dp(176);
+            int limit = Math.max(maxWidth, context.getResources().getDisplayMetrics().widthPixels - dp(32));
+            for (int i = 0; i < adapter.getCount(); i++) {
+                View v = adapter.getView(i, null, null);
+                v.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
+                maxWidth = Math.min(limit, Math.max(maxWidth, v.getMeasuredWidth()));
+            }
+            window.setContentWidth(maxWidth);
+            window.setOnItemClickListener((parent, view, position, id) -> {
+                Item item = items.get(position);
+                if (!item.enabled()) return;
+                window.dismiss();
+                item.action().run();
+            });
+            window.show();
+            ListView list = window.getListView();
+            if (list != null) {
+                styleListView(list);
+                list.setDivider(null);
+                list.setPadding(0, dp(6), 0, dp(6));
+                list.setClipToPadding(false);
+            }
+            return window;
+        }
     }
 
     TextInputLayout field(String hint, int type, String initial) {
@@ -255,7 +382,7 @@ final class NativeViews {
         TextInputEditText input = new TextInputEditText(field.getContext());
         input.setInputType(type);
         input.setText(initial);
-        input.setTextColor(color(R.color.music_on_surface));
+        styleEditText(input);
         if ((type & InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0) input.setMinLines(4);
         else input.setSingleLine(true);
         field.addView(input, new LinearLayout.LayoutParams(FILL, WRAP));

@@ -125,8 +125,7 @@ final class MessageScreens {
         ui.add(content, body, 8);
         Spinner destination = null;
         CheckBox pin = new CheckBox(activity);
-        pin.setTextColor(ui.color(R.color.music_on_surface));
-        pin.setButtonTintList(ui.selectionColors());
+        ui.styleCompound(pin);
         if (announcement) {
             String[] targets = new String[users.size() + 1];
             targets[0] = "全体成员";

@@ -31,6 +31,7 @@ final class MusicReview {
         form.addView(ui.text("复制后粘贴到 AI 对话中，即可获取锐评。", 14, R.color.music_on_variant));
         var preview = ui.text(prompt, 15, R.color.music_on_surface);
         preview.setTextIsSelectable(true);
+        preview.setHighlightColor(androidx.core.graphics.ColorUtils.setAlphaComponent(ui.color(R.color.music_primary), 72));
         preview.setLineSpacing(ui.dp(3), 1);
         ui.add(form, preview, 12);
         var dialog = ui.dialog("AI 锐评 · " + songs.size() + " 首").setView(ui.scroll(form))

@@ -210,6 +210,8 @@ final class LibraryScreen {
                     new int[] { ui.color(R.color.music_on_primary_container), ui.color(R.color.music_on_variant) }));
             chip.setChipBackgroundColor(new ColorStateList(new int[][] { new int[] { android.R.attr.state_checked }, new int[0] },
                     new int[] { ui.color(R.color.music_primary_container), ui.color(R.color.music_surface_low) }));
+            chip.setRippleColor(ColorStateList.valueOf(
+                    androidx.core.graphics.ColorUtils.setAlphaComponent(ui.color(R.color.music_primary), 42)));
             filters.addView(chip);
         }
         filters.setOnCheckedStateChangeListener((chips, ids) -> {
@@ -493,7 +495,7 @@ final class LibraryScreen {
             check.setClickable(false);
             check.setFocusable(false);
             check.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            check.setButtonTintList(ColorStateList.valueOf(ui.color(R.color.music_primary)));
+            check.setButtonTintList(ui.selectionColors());
             row.addView(check, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
             RowHolder holder = new RowHolder(row, cover, name, subtitle, favorite, more, check);
             ui.clickable(row, () -> {

@@ -1,5 +1,10 @@
 # Together V1.0 候选版本变更记录
 
+## MusicCloud 2.2.3 Beta
+
+- Android 版本升至 `2.2.3`（`versionCode 38`，保留 `Beta` 标识）。
+- 全量排查并统一全应用主题配色：所有 `LinearProgressIndicator`（应用更新、封面缓存、歌曲下载、迷你播放器）与 `SeekBar` 的进度色及底轨色均改为基于当前主题主色（`music_primary`）同色系透明度派生；更新下载与歌曲下载前台通知接入当前主题色；补齐歌曲排序 `MaterialRadioButton`、曲库与播放页 `⋮` 弹出菜单（`NativeViews.Popup`）、输入框文本选中高亮与光标手柄、筛选 `Chip` 与底部导航按压水波纹、`ListView` 点击水波纹及窗口背景的动态主题色绑定。
+
 ## MusicCloud 2.2.2 Beta
 
 - Android 版本升至 `2.2.2`（`versionCode 37`，保留 `Beta` 标识）。

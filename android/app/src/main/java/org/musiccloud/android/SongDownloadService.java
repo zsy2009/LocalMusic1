@@ -74,6 +74,7 @@ public final class SongDownloadService extends Service {
         Intent open = new Intent(this, MainActivity.class).putExtra(OPEN, true)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         notification = new Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_music_note)
+                .setColor(ThemeColors.current(this).color(R.color.music_primary))
                 .setOngoing(true).setOnlyAlertOnce(true).setContentTitle("歌曲下载")
                 .setContentIntent(PendingIntent.getActivity(this, NOTICE, open,
                         PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));

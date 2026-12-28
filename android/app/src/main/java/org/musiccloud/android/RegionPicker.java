@@ -96,6 +96,7 @@ final class RegionPicker {
 
         FrameLayout area = new FrameLayout(activity);
         list = new ListView(activity);
+        ui.styleListView(list);
         list.setDivider(null);
         list.setAdapter(adapter);
         list.setOnItemClickListener((parent, row, index, id) -> {

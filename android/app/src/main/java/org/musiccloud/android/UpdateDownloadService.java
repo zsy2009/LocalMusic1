@@ -146,6 +146,7 @@ public final class UpdateDownloadService extends Service {
         manager.createNotificationChannel(new NotificationChannel(CHANNEL,
                 context.getString(R.string.update_channel), NotificationManager.IMPORTANCE_LOW));
         return new Notification.Builder(context, CHANNEL).setSmallIcon(R.drawable.ic_music_note)
+                .setColor(ThemeColors.current(context).color(R.color.music_primary))
                 .setContentIntent(openUpdates(context)).setOnlyAlertOnce(true).setShowWhen(false);
     }
 

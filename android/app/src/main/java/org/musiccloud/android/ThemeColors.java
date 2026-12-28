@@ -12,6 +12,13 @@ import androidx.core.graphics.ColorUtils;
 final class ThemeColors {
     static final String SYSTEM = "system";
 
+    static ThemeColors current(Context context) {
+        var prefs = context.getSharedPreferences("native_preferences", Context.MODE_PRIVATE);
+        String prior = context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE)
+                .getString("theme_color", SYSTEM);
+        return new ThemeColors(context, prefs.getString("theme", prior));
+    }
+
     private final Context context;
     private final SparseIntArray overrides = new SparseIntArray();
 

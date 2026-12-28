@@ -419,20 +419,13 @@ final class TogetherDialog {
         chatInput.setBackground(null);
         chatInput.setHint("发送消息…");
         chatInput.setHintTextColor(ColorUtils.setAlphaComponent(ui.color(R.color.music_on_variant), 175));
-        chatInput.setTextColor(ui.color(R.color.music_on_surface));
+        ui.styleEditText(chatInput);
         chatInput.setTextSize(14.5f);
         chatInput.setPadding(ui.dp(6), ui.dp(7), ui.dp(6), ui.dp(7));
         chatInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
                 | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         chatInput.setMaxLines(3);
         chatInput.setImeOptions(EditorInfo.IME_ACTION_SEND | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            GradientDrawable cursor = new GradientDrawable();
-            cursor.setSize(Math.max(2, ui.dp(2)), ui.dp(18));
-            cursor.setColor(ui.color(R.color.music_primary));
-            chatInput.setTextCursorDrawable(cursor);
-        }
-        chatInput.setHighlightColor(ColorUtils.setAlphaComponent(ui.color(R.color.music_primary), 72));
         chatInput.setOnEditorActionListener((v, actionId, event) -> {
             if (actionId == EditorInfo.IME_ACTION_SEND
                     || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER
@@ -671,8 +664,7 @@ final class TogetherDialog {
     private CheckBox checkRow(LinearLayout parent, String title, boolean value, Consumer<Boolean> callback) {
         CheckBox box = new CheckBox(activity);
         box.setText(title);
-        box.setTextColor(ui.color(R.color.music_on_surface));
-        box.setButtonTintList(ui.selectionColors());
+        ui.styleCompound(box);
         box.setMinHeight(ui.dp(44));
         box.setChecked(value);
         box.setOnCheckedChangeListener((v, on) -> callback.accept(on));
