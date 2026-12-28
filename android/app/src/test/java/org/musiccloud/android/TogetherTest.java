@@ -101,6 +101,41 @@ public class TogetherTest {
         assertFalse(message.has("access_token"));
     }
 
+    @Test public void inboxCountsOnlyAvailableNewPeerMessagesAcrossSnapshots() throws Exception {
+        TogetherInbox inbox = new TogetherInbox();
+        var events = new org.json.JSONArray().put(json("id", "a", "kind", "CHAT", "user_id", 2, "text", "old"));
+        var state = json("room_id", "one", "events", events);
+        inbox.update(state, 1, true);
+        assertEquals(0, inbox.count());
+        events.put(json("id", "b", "kind", "CHAT", "user_id", 2, "text", "hi"));
+        events.put(json("id", "c", "kind", "CHAT", "user_id", 1, "text", "mine"));
+        events.put(json("id", "d", "kind", "EMOJI", "user_id", 3, "name", "Lin", "text", "🎶"));
+        events.put(json("id", "e", "kind", "REQUEST", "user_id", 2));
+        inbox.update(state, 1, true);
+        inbox.update(new JSONObject(state.toString()), 1, true);
+        assertEquals(2, inbox.count());
+        assertEquals("Lin：🎶", inbox.latest);
+        events.remove(3);
+        inbox.update(state, 1, true);
+        assertEquals(1, inbox.count());
+        assertEquals("我：mine", inbox.latest);
+        inbox.read();
+        inbox.update(state, 1, true);
+        assertEquals(0, inbox.count());
+        events.put(json("id", "f", "kind", "CHAT", "user_id", 2, "text", "hi"));
+        inbox.update(state, 1, true);
+        assertEquals(1, inbox.count());
+        inbox.update(state, 1, false);
+        assertEquals("", inbox.latest);
+        assertEquals(0, inbox.count());
+        inbox.update(state, 1, true);
+        assertEquals(0, inbox.count());
+        inbox.update(json("room_id", "two", "events", events), 1, true);
+        assertEquals(0, inbox.count());
+        inbox.update(null, 1, true);
+        assertEquals("", inbox.latest);
+    }
+
     @Test public void playlistAndTelegramChatKeepPinnedFooterAndJumpToLatest() {
         var app = org.robolectric.RuntimeEnvironment.getApplication();
         shadowOf(app).declareComponentUnbindable(new android.content.ComponentName(app, PlaybackService.class));
@@ -178,12 +213,43 @@ public class TogetherTest {
             player.changed();
             assertEquals(android.view.View.VISIBLE, panel.jumpLatest.getVisibility());
             assertTrue(panel.jumpLatest.getText().toString().contains("1 条新消息"));
+            assertEquals(1, player.inbox.count());
 
             // Tap floating button -> jumps to latest and hides itself
             panel.jumpLatest.performClick();
             assertEquals(android.view.View.GONE, panel.jumpLatest.getVisibility());
 
             panel.close();
+            shadowOf(Looper.getMainLooper()).idle();
+            player.readChat();
+            int[] observed = {0};
+            player.previewListener = () -> observed[0] = player.inbox.count();
+            events.put(json("id", "ev26", "kind", "CHAT", "user_id", 2, "name", "Bob", "text", "Hi"));
+            player.changed();
+            assertEquals(1, observed[0]);
+            var reopened = new TogetherDialog(activity, player, catalog);
+            reopened.show();
+            assertEquals(1, player.inbox.count());
+            reopened.selectSection(2);
+            shadowOf(Looper.getMainLooper()).idle();
+            // Robolectric does not give a newly opened dialog window focus automatically.
+            var list = reopened.chatList;
+            var root = list.getRootView();
+            Object info = org.robolectric.util.ReflectionHelpers.getField(list, "mAttachInfo");
+            org.robolectric.util.ReflectionHelpers.setField(info, "mHasWindowFocus", false);
+            list.measure(android.view.View.MeasureSpec.makeMeasureSpec(1080, android.view.View.MeasureSpec.EXACTLY),
+                    android.view.View.MeasureSpec.makeMeasureSpec(600, android.view.View.MeasureSpec.EXACTLY));
+            list.layout(0, 0, 1080, 600);
+            root.getViewTreeObserver().dispatchOnPreDraw();
+            assertEquals(1, observed[0]);
+            org.robolectric.util.ReflectionHelpers.setField(info, "mHasWindowFocus", true);
+            root.getViewTreeObserver().dispatchOnPreDraw();
+            assertTrue("focus", list.hasWindowFocus());
+            assertTrue("shown", list.isShown());
+            assertFalse("pending", list.hasPendingAdapterUpdates());
+            assertFalse("scrolled up", list.canScrollVertically(1));
+            assertEquals(0, observed[0]);
+            reopened.close();
         } finally {
             service.destroy();
         }
@@ -224,7 +290,7 @@ public class TogetherTest {
         PlaybackScreen screen = new PlaybackScreen(ui, new CoverImages(MusicCloudApi.get(activity)), new PlaybackScreen.Actions() {
             public void open(boolean o) {} public void toggle() {} public void skip(boolean n) {}
             public void seek(long p) {} public void mode() {} public void favorite() {}
-            public void menu(android.view.View a) {} public void queue() {} public void retryLyrics() {}
+            public void menu(android.view.View a) {} public void queue() {} public void openRoomChat() {} public void retryLyrics() {}
             public void toggleTranslation() {} public void toggleVisualizer() {} public void openArtists() {}
             public void openAlbum() {} public void songDetails() {} public void songQuality() {}
         });

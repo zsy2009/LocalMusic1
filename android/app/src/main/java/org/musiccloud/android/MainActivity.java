@@ -81,7 +81,56 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         TogetherPlayer p = PlaybackService.together();
         return p != null && p.active() ? p : null;
     }
-    private void together() {
+    private TogetherPlayer observedRoom;
+    private final Runnable refreshPreview = this::updatePreview;
+
+    private void observeRoom(TogetherPlayer next) {
+        if (observedRoom == next) return;
+        if (observedRoom != null && observedRoom.previewListener == refreshPreview)
+            observedRoom.previewListener = null;
+        observedRoom = next;
+        if (next != null) next.previewListener = refreshPreview;
+    }
+
+    private void updatePreview() {
+        if (playback == null) return;
+        TogetherPlayer p = room();
+        if (p != null && account != null && p.uid == account.userId) {
+            JSONObject next = p.state.optJSONObject("next");
+            JSONObject currentEntry = p.state.optJSONObject("current");
+            boolean repeat = next != null && currentEntry != null
+                    && next.optString("entry_id").equals(currentEntry.optString("entry_id"));
+            long id = next == null ? 0 : next.optLong("song_id");
+            MusicCatalog.Song song = byId.get(id);
+            String title = next == null ? "暂无歌曲" : song == null ? "歌曲 #" + id : previewTitle(song);
+            boolean chat = p.messagesVisible();
+            String latest = p.inbox.latest;
+            if (latest.isEmpty() && !p.state.optBoolean("chat", true)) latest = "房主已关闭聊天";
+            playback.preview.render(title, repeat, chat ? latest : null, p.inbox.count());
+            return;
+        }
+        MediaController controller = player.controller();
+        MusicCatalog.Song song = null;
+        boolean repeat = false;
+        if (controller != null && p == null && controller.getCurrentMediaItem() != null) {
+            int currentIndex = controller.getCurrentMediaItemIndex();
+            int next = controller.getRepeatMode() == Player.REPEAT_MODE_ONE
+                    ? currentIndex : controller.getNextMediaItemIndex();
+            if (next >= 0 && next < controller.getMediaItemCount()) {
+                song = selectedSong(controller.getMediaItemAt(next));
+                repeat = next == currentIndex;
+            }
+        }
+        playback.preview.render(song == null ? null : previewTitle(song), repeat, null, 0);
+    }
+
+    private static String previewTitle(MusicCatalog.Song song) {
+        return song.title() + (song.artists().isEmpty() ? "" : " · " + song.artists());
+    }
+
+    @Override public void openRoomChat() { if (room() != null) together(true); }
+    private void together() { together(false); }
+    private void together(boolean chat) {
         TogetherPlayer p = PlaybackService.together();
         if (p == null || !libraryLoaded || account == null) { player.connect(); notify("请等待曲库和播放器就绪"); return; }
         p.bind(api, account, byId);
@@ -89,6 +138,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         if (roomDialog != null) roomDialog.close();
         roomDialog = new TogetherDialog(this, p, byId);
         roomDialog.show();
+        if (chat) roomDialog.selectSection(2);
     }
     private final Map<Long, MusicCatalog.Song> liked = new LinkedHashMap<>();
     private final Set<Long> changingLikes = new HashSet<>();
@@ -270,6 +320,8 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
     @Override protected void onStart() {
         super.onStart();
         shown = true;
+        observeRoom(PlaybackService.together());
+        updatePreview();
         if (account != null) player.connect();
         if (playerOpen && playback != null) playback.centerLyric();
         if (returnToSource && current != null && !playerOpen && !selectionMode && tab != R.id.nav_account) {
@@ -296,6 +348,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
 
     @Override protected void onStop() {
         shown = false;
+        observeRoom(null);
         returnToSource = current != null && !isChangingConfigurations();
         main.removeCallbacks(progress);
         if (playback != null) playback.stopLyricMotion();
@@ -1085,11 +1138,15 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
     }
 
     private void playerConnected() {
+        if (shown) observeRoom(PlaybackService.together());
+        updatePreview();
         if (pending != null) applySelection();
         else maybeRestore();
     }
 
     private void playerDisconnected() {
+        observeRoom(null);
+        if (playback != null) playback.preview.render(null, false, null, 0);
         stopRhythm();
         if (shown && account != null) notify("播放服务连接失败。请再次点选歌曲。");
         updateControls();
@@ -1262,7 +1319,10 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
                 ui.enter(home, 0, -8);
             }
         }
-        if (open) fetchLyrics();
+        if (open) {
+            updatePreview();
+            fetchLyrics();
+        }
     }
 
     private record LyricResponse(PlaybackScreen.Lyrics content, String revision, JSONObject translations) { }
@@ -1326,6 +1386,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
     private void updateControls() {
         if (playback == null) return;
         updateRhythmSampling();
+        updatePreview();
         MediaController controller = player.controller();
         if (controller == null) return;
         String quality = player.quality();

@@ -51,6 +51,21 @@ final class TogetherPlayer extends ForwardingPlayer implements TogetherWire.Sink
     long uid;
     boolean away;
     Runnable listener;
+    Runnable previewListener;
+    final TogetherInbox inbox = new TogetherInbox();
+
+    boolean messagesVisible() { return prefs.getBoolean("together_messages", true); }
+
+    void refreshInbox() {
+        inbox.update(state, uid, messagesVisible());
+        if (previewListener != null) previewListener.run();
+    }
+
+    void readChat() {
+        if (inbox.count() == 0) return;
+        inbox.read();
+        if (previewListener != null) previewListener.run();
+    }
 
     TogetherPlayer(Context context, ExoPlayer player) {
         super(player);
@@ -112,6 +127,7 @@ final class TogetherPlayer extends ForwardingPlayer implements TogetherWire.Sink
         saved.clear();
         songs.clear();
         personal = state = null;
+        refreshInbox();
         away = focusPaused = synced = false;
         instance = "";
     }
@@ -186,6 +202,7 @@ final class TogetherPlayer extends ForwardingPlayer implements TogetherWire.Sink
     private void notice(String message) { Toast.makeText(context,message,Toast.LENGTH_SHORT).show(); }
     @Override public void changed() {
         if (wire == null || !wire.ready) resetIntents();
+        refreshInbox();
         if (listener != null) listener.run();
     }
 

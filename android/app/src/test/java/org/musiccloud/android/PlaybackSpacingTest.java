@@ -46,6 +46,74 @@ public class PlaybackSpacingTest {
         }
     }
 
+    @Test public void previewKeepsTouchTargetsAndTransportStable() throws Exception {
+        try (var controller = Robolectric.buildActivity(Activity.class).setup()) {
+            Activity activity = controller.get();
+            activity.setTheme(R.style.MusicCloudTheme);
+            NativeViews ui = new NativeViews(activity, new ThemeColors(activity, "#3c6cb4"), () -> false);
+            List<String> taps = new ArrayList<>();
+            var actions = (PlaybackScreen.Actions) Proxy.newProxyInstance(getClass().getClassLoader(),
+                    new Class<?>[]{PlaybackScreen.Actions.class}, (proxy, method, args) -> {
+                        taps.add(method.getName());
+                        return null;
+                    });
+            try (CoverImages covers = new CoverImages(MusicCloudApi.get(activity))) {
+                PlaybackScreen screen = new PlaybackScreen(ui, covers, actions);
+                screen.song(new MusicCatalog.Song(1, "男孩们的旅行 (Live)", List.of("冷鸢yousa"),
+                        "冷鸢yousa十周年时光标记演唱会 (Live)", "", "", 193000, false, false, 0));
+                screen.controls(false, true, 0, false, "无损 · 44.1kHz/16bit", "");
+                screen.time(32000, 193000, true);
+                screen.rhythmPreference(true, false);
+                PlaybackPreview preview = screen.preview;
+                assertEquals(View.GONE, preview.getVisibility());
+                for (int[] size : new int[][]{{418, 930}, {320, 560}, {720, 360}, {390, 840}}) {
+                    int width = ui.dp(size[0]), height = ui.dp(size[1]);
+                    preview.render("星光 · 小林", false, "", 0);
+                    layout(screen.view, width, height);
+                    Rect play = bounds(screen, child(screen, "play"));
+                    Rect seek = bounds(screen, child(screen, "seek"));
+                    assertEquals(View.GONE, preview.badge.getVisibility());
+                    preview.render("星光 · 小林", false, "阿夏：这首现场版真好听！", 3);
+                    layout(screen.view, width, height);
+                    savePreview(screen, size[0]);
+                    preview.render("很长的歌名".repeat(24), false, "一条消息".repeat(50), 40);
+                    layout(screen.view, width, height);
+                    assertEquals(play, bounds(screen, child(screen, "play")));
+                    assertEquals(seek, bounds(screen, child(screen, "seek")));
+                    assertTrue(preview.queue.getHeight() >= ui.dp(48));
+                    assertTrue(preview.chat.getHeight() >= ui.dp(48));
+                    assertTrue(preview.track.getWidth() > ui.dp(80));
+                    assertTrue(preview.message.getWidth() > ui.dp(80));
+                    assertTrue(bounds(screen, preview.badge).right <= width);
+                    assertTrue(bounds(screen, preview.chat).bottom <= seek.top);
+                    assertTrue(play.bottom <= height);
+                    assertTrue(bounds(screen, child(screen, "rhythmToggle")).bottom <= height);
+                    assertEquals("40", preview.badge.getText().toString());
+                }
+                preview.chat.performClick();
+                preview.queue.performClick();
+                assertEquals(List.of("openRoomChat", "queue"), taps);
+                preview.render("星光", true, null, 0);
+                assertEquals(View.GONE, preview.chat.getVisibility());
+                assertEquals("", preview.message.getText().toString());
+                assertTrue(preview.queue.getContentDescription().toString().contains("再听一次"));
+                preview.render(null, false, null, 0);
+                assertEquals(View.GONE, preview.getVisibility());
+            }
+        }
+    }
+
+    private static void savePreview(PlaybackScreen screen, int width) throws Exception {
+        String dir = System.getenv("MC_PREVIEW_OUT");
+        if (dir == null) return;
+        var image = android.graphics.Bitmap.createBitmap(screen.view.getWidth(), screen.view.getHeight(),
+                android.graphics.Bitmap.Config.ARGB_8888);
+        screen.view.draw(new android.graphics.Canvas(image));
+        try (var stream = new java.io.FileOutputStream(dir + "/preview-" + width + ".png")) {
+            image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, stream);
+        }
+    }
+
     private static void checkPanel(PlaybackScreen screen, NativeViews ui, int width, int height) throws Exception {
         View panel = child(screen, "controls");
         View status = child(screen, "playerStatus");

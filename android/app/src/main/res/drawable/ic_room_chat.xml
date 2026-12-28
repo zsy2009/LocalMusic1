@@ -1,0 +1,6 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24"
+    android:autoMirrored="true">
+    <path android:strokeColor="@color/music_on_surface" android:strokeWidth="1.8"
+        android:strokeLineJoin="round" android:strokeLineCap="round" android:pathData="M5,4H19Q21,4 21,6V16Q21,18 19,18H9L4,21V18Q3,18 3,16V6Q3,4 5,4Z M7,9H17 M7,13H13" />
+</vector>

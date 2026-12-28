@@ -51,7 +51,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 
@@ -130,9 +129,7 @@ final class TogetherDialog {
     final EditText chatInput;
     private final ImageButton sendBtn;
     private boolean emojiOpen;
-    private String lastNewestEventId = "";
-    private int unreadWhileScrolledUp;
-    private int unreadOnOtherTab;
+
     private final Map<Long, String> memberAvatars = new HashMap<>();
 
     // Tab 3: Settings
@@ -251,7 +248,7 @@ final class TogetherDialog {
         chatEmptyText = ui.text("", 13, R.color.music_on_variant);
         chatShowBtn = pill("显示房间消息", true, () -> {
             prefs.edit().putBoolean("together_messages", true).apply();
-            render();
+            room.changed();
         });
         jumpLatest = pill("↓ 最新消息", true, this::scrollToLatestChat);
         chatClosedHint = ui.text("房主已关闭房间聊天", 12, R.color.music_on_variant);
@@ -352,7 +349,6 @@ final class TogetherDialog {
         chatList.setPadding(ui.dp(12), ui.dp(6), ui.dp(12), ui.dp(8));
         chatList.addOnScrollListener(new RecyclerView.OnScrollListener() {
             @Override public void onScrolled(RecyclerView rv, int dx, int dy) {
-                if (isAtChatBottom()) unreadWhileScrolledUp = 0;
                 updateJumpLatest();
             }
         });
@@ -470,7 +466,6 @@ final class TogetherDialog {
         }
         room.command("CHAT", "text", content);
         chatInput.setText("");
-        unreadWhileScrolledUp = 0;
         scrollToLatestChat();
     }
 
@@ -492,15 +487,10 @@ final class TogetherDialog {
     }
 
     boolean isAtChatBottom() {
-        int count = chatAdapter.getItemCount();
-        if (count <= 1) return true;
-        int last = chatLayout.findLastVisibleItemPosition();
-        if (last == RecyclerView.NO_POSITION) return !chatList.canScrollVertically(1);
-        return last >= count - 1 || !chatList.canScrollVertically(1);
+        return !chatList.canScrollVertically(1);
     }
 
     void scrollToLatestChat() {
-        unreadWhileScrolledUp = 0;
         int count = chatAdapter.getItemCount();
         if (count > 0) {
             if (ui.motionEnabled() && chatList.isShown()) chatList.smoothScrollToPosition(count - 1);
@@ -518,8 +508,8 @@ final class TogetherDialog {
             jumpLatest.setVisibility(View.GONE);
             return;
         }
-        jumpLatest.setText(unreadWhileScrolledUp > 0
-                ? "↓ " + unreadWhileScrolledUp + " 条新消息"
+        jumpLatest.setText(room.inbox.count() > 0
+                ? "↓ " + room.inbox.count() + " 条新消息"
                 : "↓ 最新消息");
         jumpLatest.setVisibility(View.VISIBLE);
     }
@@ -535,16 +525,13 @@ final class TogetherDialog {
         section = next;
         for (int i = 0; i < 4; i++) sectionPages[i].setVisibility(i == section ? View.VISIBLE : View.GONE);
         if (section == 2) {
-            unreadOnOtherTab = 0;
-            chatList.post(() -> {
-                if (unreadWhileScrolledUp == 0) scrollToLatestChat();
-                else updateJumpLatest();
-            });
+            chatList.post(this::scrollToLatestChat);
         }
         updateTabs();
     }
 
     private void updateTabs() {
+        int unreadOnOtherTab = room.inbox.count();
         for (int i = 0; i < 4; i++) {
             boolean active = i == section;
             TextView tab = tabButtons[i];
@@ -617,8 +604,18 @@ final class TogetherDialog {
 
     void show() {
         room.listener = update;
+        room.refreshInbox();
         render();
         dialog.show();
+        // Mark read only after the latest row is actually on screen, never in the background.
+        chatList.getViewTreeObserver().addOnPreDrawListener(() -> {
+            if (room.inbox.count() > 0 && section == 2 && chatList.isShown() && chatList.hasWindowFocus()
+                    && room.listener == update && !chatList.hasPendingAdapterUpdates()
+                    && !chatList.canScrollVertically(1) && chatAdapter.getItemCount() > 0) {
+                room.readChat();
+            }
+            return true;
+        });
         Window window = dialog.getWindow();
         if (window != null) {
             window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
@@ -633,6 +630,7 @@ final class TogetherDialog {
     private void guide() {
         LinearLayout content = ui.form();
         String[][] sections = {
+            {"正在播放", "点「下一首」查看队列，不会切歌。点下方聊天预览可直接查看最新消息，数字表示其他成员的未读消息。在设置中关闭「显示房间消息」也会隐藏预览。"},
             {"邀请朋友", "登录后选好歌曲和房间模式，点「创建并进入」。房主点「复制邀请」私发给朋友。收到链接后，打开「一起听 → 加入房间」，粘贴完整链接。"},
             {"谁能控制播放？", "房主控制 · " + HINTS[0] + "\n共同听歌 · " + HINTS[1] + "\n私人电台 · " + HINTS[2]},
             {"权限和管理", "房主在「设置」调整成员权限，在「成员」任命管理员或转让房主。管理员可移出普通成员。只有房主能解散房间。"},
@@ -731,9 +729,6 @@ final class TogetherDialog {
         if (s == null) {
             roomRoot.setVisibility(View.GONE);
             lobbyScroll.setVisibility(View.VISIBLE);
-            lastNewestEventId = "";
-            unreadWhileScrolledUp = 0;
-            unreadOnOtherTab = 0;
             renderLobby();
             return;
         }
@@ -1160,12 +1155,7 @@ final class TogetherDialog {
         }
 
         boolean wasAtBottom = isAtChatBottom();
-        int newChatCount = countNewChatEvents(events);
-        String newestId = events.length() == 0 ? ""
-                : events.optJSONObject(events.length() - 1).optString("id", "");
-        boolean hadPrevious = !lastNewestEventId.isEmpty();
-        boolean hasNewArrival = !newestId.isEmpty() && !Objects.equals(newestId, lastNewestEventId);
-        lastNewestEventId = newestId;
+        boolean hadPrevious = chatAdapter.getItemCount() > 0;
 
         long serverNow = SystemClock.elapsedRealtime() + room.wire.clock.offset;
         long wallNow = System.currentTimeMillis();
@@ -1221,44 +1211,17 @@ final class TogetherDialog {
         }
         chatEmptyBox.setVisibility(View.GONE);
 
-        if (section != 2) {
-            if (hadPrevious && newChatCount > 0) unreadOnOtherTab += newChatCount;
-            return;
-        }
+        if (section != 2) return;
 
         if (!hadPrevious || wasAtBottom) {
-            unreadWhileScrolledUp = 0;
             chatLayout.scrollToPosition(items.size() - 1);
             chatList.post(() -> {
                 if (chatAdapter.getItemCount() > 0) chatLayout.scrollToPosition(chatAdapter.getItemCount() - 1);
                 updateJumpLatest();
             });
-        } else if (hasNewArrival && newChatCount > 0) {
-            unreadWhileScrolledUp += newChatCount;
-            updateJumpLatest();
         } else {
             updateJumpLatest();
         }
-    }
-
-    private int countNewChatEvents(JSONArray events) {
-        if (lastNewestEventId.isEmpty() || events.length() == 0) return 0;
-        int foundIndex = -1;
-        for (int i = events.length() - 1; i >= 0; i--) {
-            JSONObject e = events.optJSONObject(i);
-            if (e != null && lastNewestEventId.equals(e.optString("id"))) {
-                foundIndex = i;
-                break;
-            }
-        }
-        int added = 0;
-        for (int i = Math.max(0, foundIndex + 1); i < events.length(); i++) {
-            JSONObject e = events.optJSONObject(i);
-            if (e == null) continue;
-            String k = e.optString("kind");
-            if (("CHAT".equals(k) || "EMOJI".equals(k)) && e.optLong("user_id") != room.uid) added++;
-        }
-        return added;
     }
 
     private final class ChatAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
@@ -1426,7 +1389,7 @@ final class TogetherDialog {
                 v -> prefs.edit().putBoolean("together_dynamic", v).apply());
         checkRow(settingsFields, "显示房间消息", prefs.getBoolean("together_messages", true), enabled -> {
             prefs.edit().putBoolean("together_messages", enabled).apply();
-            render();
+            room.changed();
         });
         if (room.can("manage")) {
             ui.add(settingsFields, ui.textButton("播放模式 · " + MODE_NAMES[modeIdx],

@@ -50,6 +50,7 @@ final class PlaybackScreen {
         void favorite();
         void menu(View anchor);
         void queue();
+        void openRoomChat();
         void retryLyrics();
         void toggleTranslation();
         void toggleVisualizer();
@@ -59,6 +60,7 @@ final class PlaybackScreen {
         void songQuality();
     }
 
+    final PlaybackPreview preview;
     final LinearLayout mini;
     final LinearLayout view;
     private final NativeViews ui;
@@ -258,6 +260,8 @@ final class PlaybackScreen {
         body.addView(lyricPage, new FrameLayout.LayoutParams(FILL, FILL));
 
         controls = ui.column();
+        preview = new PlaybackPreview(ui, actions::queue, actions::openRoomChat);
+        ui.add(controls, preview, 4);
         playerStatus = ui.text("", 13, R.color.music_on_variant);
         playerStatus.setGravity(Gravity.CENTER);
         NativeViews.truncate(playerStatus, 1);
@@ -340,6 +344,8 @@ final class PlaybackScreen {
         lyricToggle.setCornerRadius(ui.dp(18));
         queue.setCornerRadius(ui.dp(18));
         rhythmToggle.setCornerRadius(ui.dp(18));
+        rhythmToggle.setPaddingRelative(ui.dp(8), rhythmToggle.getPaddingTop(),
+                ui.dp(8), rhythmToggle.getPaddingBottom());
         ui.add(controls, shortcuts, 7);
 
         View dock = ui.scroll(controls);
@@ -402,6 +408,8 @@ final class PlaybackScreen {
             int width = MeasureSpec.getSize(widthSpec);
             boolean sideBySide = width >= ui.dp(600) && width > MeasureSpec.getSize(heightSpec);
             setOrientation(sideBySide ? HORIZONTAL : VERTICAL);
+            int height = MeasureSpec.getSize(heightSpec);
+            preview.compact(height < ui.dp(sideBySide ? 360 : 600));
             // Only the artwork uses the expanded dock as its reference. Lyrics take the full viewport.
             FrameLayout.LayoutParams art = (FrameLayout.LayoutParams) artPage.getLayoutParams();
             art.bottomMargin = sideBySide ? 0 : collapsedHeight(playerStatus) + collapsedHeight(fullRhythm)
