@@ -4,6 +4,7 @@
     <string name="favorites">喜欢</string>
     <string name="account">我的</string>
     <string name="now_playing">正在播放</string>
+    <string name="now_playing_buffering">正在播放<small> · 正在缓冲</small></string>
     <string name="login">登录</string>
     <string name="username">用户名</string>
     <string name="password">密码</string>

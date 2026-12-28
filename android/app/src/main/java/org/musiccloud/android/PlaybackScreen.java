@@ -1,10 +1,13 @@
 package org.musiccloud.android;
 
+import android.animation.ValueAnimator;
 import android.content.res.ColorStateList;
 import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.text.SpannableString;
 import android.text.Spanned;
+import android.text.TextPaint;
+import android.text.style.CharacterStyle;
 import android.text.style.RelativeSizeSpan;
 import android.view.Gravity;
 import android.view.View;
@@ -74,6 +77,10 @@ final class PlaybackScreen {
     private final TextView artist;
     private final TextView album;
     private final TextView quality;
+    private final TextView playbackHeading;
+    private final ValueAnimator bufferingMotion = new ValueAnimator();
+    private float bufferingProgress;
+    private boolean bufferingVisible;
     private final TextView playerStatus;
     private final LinearLayout controls;
     private final TextView elapsed;
@@ -156,9 +163,14 @@ final class PlaybackScreen {
         LinearLayout header = ui.row();
         header.setPadding(ui.dp(8), 0, ui.dp(8), 0);
         header.addView(ui.icon(R.drawable.ic_down, "收起播放器", () -> actions.open(false)), iconSize(48));
-        TextView heading = ui.title(ui.context.getString(R.string.now_playing), 20);
-        heading.setGravity(Gravity.CENTER);
-        header.addView(heading, new LinearLayout.LayoutParams(0, WRAP, 1));
+        playbackHeading = ui.title(ui.context.getString(R.string.now_playing), 20);
+        playbackHeading.setGravity(Gravity.CENTER);
+        playbackHeading.setMaxLines(1);
+        playbackHeading.setAutoSizeTextTypeUniformWithConfiguration(12, 20, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+        playbackHeading.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        bufferingMotion.setInterpolator(new PathInterpolator(.2f, 0f, .2f, 1f));
+        bufferingMotion.addUpdateListener(animation -> drawBuffering((float) animation.getAnimatedValue()));
+        header.addView(playbackHeading, new LinearLayout.LayoutParams(0, WRAP, 1));
         ImageButton options = ui.icon(R.drawable.ic_more, "播放选项", () -> { });
         options.setOnClickListener(actions::menu);
         header.addView(options, iconSize(48));
@@ -469,7 +481,7 @@ final class PlaybackScreen {
         covers.show(miniCover, displayedSong.cover(), R.drawable.ic_music_note);
     }
 
-    void controls(boolean playing, boolean canSkip, int playbackMode, boolean liked, String sound, String status) {
+    void controls(boolean playing, boolean canSkip, int playbackMode, boolean liked, String sound, boolean buffering, String error) {
         int icon = playing ? R.drawable.ic_pause : R.drawable.ic_play;
         String label = ui.context.getString(playing ? R.string.pause : R.string.play);
         miniPlay.setImageResource(icon);
@@ -490,9 +502,51 @@ final class PlaybackScreen {
             quality.setContentDescription(ui.context.getString(R.string.open_song_quality, sound));
         }
         quality.setVisibility(sound.isEmpty() ? View.GONE : View.VISIBLE);
-        if (!status.contentEquals(playerStatus.getText())) playerStatus.setText(status);
-        playerStatus.setVisibility(status.isEmpty() ? View.GONE : View.VISIBLE);
+        updateBuffering(buffering);
+        if (!error.contentEquals(playerStatus.getText())) playerStatus.setText(error);
+        playerStatus.setVisibility(error.isEmpty() ? View.GONE : View.VISIBLE);
         updateControlsPadding();
+    }
+
+    private void updateBuffering(boolean show) {
+        boolean animate = playbackHeading.isShown() && playbackHeading.isLaidOut() && ui.motionEnabled();
+        if (show == bufferingVisible && (animate || !bufferingMotion.isStarted())) return;
+        bufferingMotion.cancel();
+        bufferingVisible = show;
+        if (show && bufferingProgress == 0f) {
+            SpannableString title = new SpannableString(ui.context.getText(R.string.now_playing_buffering));
+            int start = ui.context.getString(R.string.now_playing).length();
+            title.setSpan(new CharacterStyle() {
+                @Override public void updateDrawState(TextPaint paint) {
+                    paint.setAlpha(Math.round(paint.getAlpha() * bufferingProgress));
+                    paint.baselineShift += Math.round(ui.dp(4) * (1f - bufferingProgress));
+                }
+            }, start, title.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            playbackHeading.setText(title);
+        }
+        float target = show ? 1f : 0f;
+        if (!animate || bufferingProgress == target) {
+            drawBuffering(target);
+            return;
+        }
+        // Reverse from the current frame if the player changes state mid-transition.
+        bufferingMotion.setFloatValues(bufferingProgress, target);
+        bufferingMotion.setDuration(Math.round((show ? 230 : 180) * Math.abs(target - bufferingProgress)));
+        bufferingMotion.setCurrentFraction(0f);
+        bufferingMotion.start();
+    }
+
+    private void drawBuffering(float progress) {
+        bufferingProgress = progress;
+        if (!bufferingVisible && progress == 0f) {
+            playbackHeading.setText(R.string.now_playing);
+        }
+        // Offset the centered line by half the hidden suffix to keep the main title in place.
+        CharSequence title = playbackHeading.getText();
+        int start = ui.context.getString(R.string.now_playing).length();
+        float width = android.text.Layout.getDesiredWidth(title, start, title.length(), playbackHeading.getPaint());
+        playbackHeading.setTranslationX(width * .5f * (1f - progress));
+        playbackHeading.invalidate();
     }
 
     void time(long position, long duration, boolean canSeek) {

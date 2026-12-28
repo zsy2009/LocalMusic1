@@ -109,19 +109,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
             playback.preview.render(title, repeat, chat ? latest : null, p.inbox.count());
             return;
         }
-        MediaController controller = player.controller();
-        MusicCatalog.Song song = null;
-        boolean repeat = false;
-        if (controller != null && p == null && controller.getCurrentMediaItem() != null) {
-            int currentIndex = controller.getCurrentMediaItemIndex();
-            int next = controller.getRepeatMode() == Player.REPEAT_MODE_ONE
-                    ? currentIndex : controller.getNextMediaItemIndex();
-            if (next >= 0 && next < controller.getMediaItemCount()) {
-                song = selectedSong(controller.getMediaItemAt(next));
-                repeat = next == currentIndex;
-            }
-        }
-        playback.preview.render(song == null ? null : previewTitle(song), repeat, null, 0);
+        playback.preview.render(null, false, null, 0);
     }
 
     private static String previewTitle(MusicCatalog.Song song) {
@@ -1391,10 +1379,10 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         if (controller == null) return;
         String quality = player.quality();
         var failure = controller.getPlayerError();
-        String status = failure != null ? playbackError(failure) : controller.getPlaybackState() == Player.STATE_BUFFERING ? "正在缓冲…" : "";
+        boolean buffering = failure == null && controller.getPlaybackState() == Player.STATE_BUFFERING;
         playback.controls(controller.getPlayWhenReady() && failure == null && controller.getPlaybackState() != Player.STATE_ENDED,
                 room() != null || controller.getMediaItemCount() > 1, playerMode, current != null && liked.containsKey(current.id()),
-                quality.isEmpty() ? "" : qualityInfo.label(quality), status);
+                quality.isEmpty() ? "" : qualityInfo.label(quality), buffering, failure == null ? "" : playbackError(failure));
     }
 
     private static String playbackError(androidx.media3.common.PlaybackException failure) {

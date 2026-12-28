@@ -21,6 +21,42 @@ import static org.junit.Assert.*;
 @Config(sdk = 35, qualifiers = "w418dp-h975dp-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class PlaybackSpacingTest {
+    @Test public void bufferingReversesSmoothlyAndRespectsMotionPreference() throws Exception {
+        try (var controller = Robolectric.buildActivity(Activity.class).setup().visible()) {
+            Activity activity = controller.get();
+            activity.setTheme(R.style.MusicCloudTheme);
+            var enabled = new java.util.concurrent.atomic.AtomicBoolean(true);
+            NativeViews ui = new NativeViews(activity, new ThemeColors(activity, ""), enabled::get);
+            var actions = (PlaybackScreen.Actions) Proxy.newProxyInstance(getClass().getClassLoader(),
+                    new Class<?>[]{PlaybackScreen.Actions.class}, (proxy, method, args) -> null);
+            try (CoverImages covers = new CoverImages(MusicCloudApi.get(activity))) {
+                PlaybackScreen screen = new PlaybackScreen(ui, covers, actions);
+                activity.setContentView(screen.view);
+                layout(screen.view, ui.dp(390), ui.dp(840));
+                var heading = (android.widget.TextView) child(screen, "playbackHeading");
+                var field = PlaybackScreen.class.getDeclaredField("bufferingMotion");
+                field.setAccessible(true);
+                var motion = (android.animation.ValueAnimator) field.get(screen);
+                screen.controls(true, true, 0, false, "", true, "");
+                assertTrue(motion.isStarted());
+                motion.setCurrentFraction(.35f);
+                float offset = heading.getTranslationX();
+                assertTrue(offset > 0);
+                screen.controls(true, true, 0, false, "", false, "");
+                assertEquals(offset, heading.getTranslationX(), .1f);
+                motion.end();
+                assertEquals("正在播放", heading.getText().toString());
+                assertEquals(0f, heading.getTranslationX(), 0f);
+                screen.controls(true, true, 0, false, "", true, "");
+                enabled.set(false);
+                screen.controls(true, true, 0, false, "", true, "");
+                assertFalse(motion.isStarted());
+                assertEquals("正在播放 · 正在缓冲", heading.getText().toString());
+                assertEquals(0f, heading.getTranslationX(), 0f);
+            }
+        }
+    }
+
     @Test public void collapsingPanelKeepsArtworkMetadataAndPortraitTransportInPlace() throws Exception {
         try (var controller = Robolectric.buildActivity(Activity.class).setup()) {
             Activity activity = controller.get();
@@ -61,7 +97,7 @@ public class PlaybackSpacingTest {
                 PlaybackScreen screen = new PlaybackScreen(ui, covers, actions);
                 screen.song(new MusicCatalog.Song(1, "男孩们的旅行 (Live)", List.of("冷鸢yousa"),
                         "冷鸢yousa十周年时光标记演唱会 (Live)", "", "", 193000, false, false, 0));
-                screen.controls(false, true, 0, false, "无损 · 44.1kHz/16bit", "");
+                screen.controls(false, true, 0, false, "无损 · 44.1kHz/16bit", false, "");
                 screen.time(32000, 193000, true);
                 screen.rhythmPreference(true, false);
                 PlaybackPreview preview = screen.preview;
@@ -122,13 +158,14 @@ public class PlaybackSpacingTest {
         View play = child(screen, "play");
         View body = child(screen, screen.lyricsVisible() ? "lyricPage" : "artPage");
         screen.rhythmPreference(true, false);
-        screen.controls(true, true, 0, false, "无损", "正在缓冲…");
+        screen.controls(true, true, 0, false, "无损", false, "播放失败");
         layout(screen.view, ui.dp(width), ui.dp(height));
         int expanded = panel.getHeight();
         int bodyHeight = body.getHeight();
         Rect originalSeek = bounds(screen, seek);
         Rect originalPlay = bounds(screen, play);
         List<Rect> originalDetails = metadataBounds(screen);
+        assertEquals(View.VISIBLE, status.getVisibility());
         int statusHeight = status.getHeight();
         assertTrue(statusHeight >= ui.dp(20));
         assertEquals(ui.dp(22), rhythm.getHeight());
@@ -137,13 +174,16 @@ public class PlaybackSpacingTest {
             boolean buffering = (state & 1) != 0;
             boolean enabled = (state & 2) != 0;
             screen.rhythmPreference(enabled, false);
-            screen.controls(true, true, 0, false, "无损", buffering ? "正在缓冲…" : "");
+            screen.controls(true, true, 0, false, "无损", buffering, "");
             layout(screen.view, ui.dp(width), ui.dp(height));
-            assertEquals(buffering ? View.VISIBLE : View.GONE, status.getVisibility());
+            assertEquals(View.GONE, status.getVisibility());
+            android.widget.TextView heading = (android.widget.TextView) child(screen, "playbackHeading");
+            assertEquals(buffering ? "正在播放 · 正在缓冲" : "正在播放", heading.getText().toString());
+            assertEquals(1, heading.getLineCount());
             assertEquals(enabled ? View.VISIBLE : View.GONE, rhythm.getVisibility());
-            int saved = (buffering ? 0 : statusHeight) + (enabled ? 0 : ui.dp(24)) + (state == 0 ? ui.dp(8) : 0);
+            int saved = statusHeight + (enabled ? 0 : ui.dp(24)) + (!enabled ? ui.dp(8) : 0);
             assertEquals(expanded - saved, panel.getHeight());
-            if (state == 0) assertEquals(ui.dp(2), seek.getTop());
+            if (!enabled) assertEquals(ui.dp(2), seek.getTop());
             if (width < height) {
                 assertEquals(originalSeek, bounds(screen, seek));
                 assertEquals(originalPlay, bounds(screen, play));
@@ -155,7 +195,7 @@ public class PlaybackSpacingTest {
                 assertTrue("Gap above expanded panel: " + gap, gap > saved && gap - saved <= ui.dp(48));
             }
         }
-        screen.controls(false, true, 0, false, "", "");
+        screen.controls(false, true, 0, false, "", false, "");
         layout(screen.view, ui.dp(width), ui.dp(height));
         assertEquals(View.GONE, child(screen, "quality").getVisibility());
         if (!screen.lyricsVisible()) {
