@@ -4007,7 +4007,7 @@ async function initPlayer(user) {
     fetch(API_BASE + "/api/together/config", { headers: authHeaders(), cache: "no-store" })
         .then(r => r.ok && r.json()).then(async config => {
             if (!config?.enabled || token !== getToken() || window.together) return;
-            const { mount } = await import("./together.js?v=226");
+            const { mount } = await import("./together.js?v=228");
             if (token === getToken()) window.together = mount();
         }).catch(() => {});
     // 强制修正视口高度，消除 iOS Safari 地址栏导致的溢出抖动

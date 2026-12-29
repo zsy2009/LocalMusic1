@@ -27,7 +27,12 @@ final class TogetherQueueEstimator {
             if (estimatedWaitMs < 20_000L) return "即将播放";
             if (estimatedWaitMs < 60_000L) return "预计不到 1 分钟";
             long minutes = Math.max(1L, Math.round(estimatedWaitMs / 60_000.0));
-            return "预计 " + minutes + " 分钟后播放";
+            if (minutes < 60L) return "预计 " + minutes + " 分钟后";
+            long hours = minutes / 60L;
+            long rem = minutes % 60L;
+            return rem == 0L
+                    ? "预计 " + hours + " 小时后"
+                    : "预计 " + hours + " 小时 " + rem + " 分后";
         }
     }
 

@@ -383,6 +383,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         }
         returnToSource = false;
         if (settings != null) {
+            settings.refreshPlaybackPreferences();
             settings.refreshMotionSummary();
             if (tab == R.id.nav_account) settings.refreshNetworkInfo();
         }
@@ -639,8 +640,10 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         boolean mine = tab == R.id.nav_account;
         settings.view.setVisibility(mine ? View.VISIBLE : View.GONE);
         library.view.setVisibility(mine ? View.GONE : View.VISIBLE);
-        if (mine) settings.refreshNetworkInfo();
-        else renderLibrary(false);
+        if (mine) {
+            settings.refreshPlaybackPreferences();
+            settings.refreshNetworkInfo();
+        } else renderLibrary(false);
         if (changed) ui.enter(mine ? settings.view : library.view, 0, 8);
     }
 
@@ -1740,6 +1743,10 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
     }
 
     String preferredQuality() { return prefs.getString("quality", "original"); }
+
+    void refreshPlaybackPreferences() {
+        if (settings != null) settings.refreshPlaybackPreferences();
+    }
 
     void setPreferredQuality(String quality) {
         prefs.edit().putString("quality", quality).apply();

@@ -1,5 +1,5 @@
-import {RoomLink, target, queueWaitInfo, findDuplicateSong} from './together-sync.js';
-import {RoomPlayer} from './together-player.js';
+import {RoomLink, target, queueWaitInfo, findDuplicateSong} from './together-sync.js?v=228';
+import {RoomPlayer} from './together-player.js?v=228';
 
 const modes = {loop:'列表循环',order:'顺序播放',shuffle:'随机播放',one:'单曲循环',turn:'轮流点歌'};
 const presets = {host:'房主控制',shared:'共同听歌',radio:'私人电台'};
@@ -768,7 +768,7 @@ export function mount() {
                 }),
                 node('h4','音质适应策略'),
                 select({adaptive:'智能适应网络（推荐）', smooth:'优先流畅', locked:'始终使用首选音质'}, player.qualityPolicy, v=>{
-                    player.qualityPolicy=v; localStorage.setItem('musiccloud_quality_policy', v);
+                    player.setQualityPolicy(v);
                 }),
                 node('h4','系统媒体键控制'),
                 select({local:'仅控制本机（推荐）', room:'按房间权限控制播放'}, player.mediaControl, v=>{

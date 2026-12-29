@@ -1,4 +1,4 @@
-import {target, SyncController} from './together-sync.js';
+import {target, SyncController} from './together-sync.js?v=228';
 
 const QUALITY_LADDER = ['original', 'hires', 'lossless', 'high', 'standard'];
 const CONSERVATIVE_QUALITIES = ['original', 'high', 'standard'];
@@ -352,7 +352,7 @@ export class RoomPlayer {
         if (remMs <= audioWindow && currentSafe && this.canPreloadAudio() && !p.audioWarmed && !p.audioController) {
             const nextAvail = Array.isArray(p.info?.available_qualities)
                 ? ['original', ...p.info.available_qualities.filter(q => q !== 'original')]
-                : CONSERVATIVE_QUALITIES;
+                : null;
             // Side-effect-free peek: NEVER mutates current track's manual lock, adaptive state, or stats.
             const {quality: targetQ} = this.peekNextQuality(nextAvail, p.info);
             const cap = preloadByteCap(targetQ);
@@ -410,10 +410,12 @@ export class RoomPlayer {
     }
 
     /** Pure, side-effect-free quality computation for next-track preloading. */
-    peekNextQuality(available = CONSERVATIVE_QUALITIES, audioInfo = null, preferredOverride = null) {
-        const pref = preferredOverride || (typeof preferredAudioQuality === 'function' ? preferredAudioQuality() : 'original');
-        const pool = Array.isArray(available) && available.length ? available : CONSERVATIVE_QUALITIES;
-        const resolvedPref = pool.includes(pref) ? pref : 'original';
+    peekNextQuality(available = null, audioInfo = null, preferredOverride = null) {
+        const prefRaw = preferredOverride || (typeof preferredAudioQuality === 'function' ? preferredAudioQuality() : 'original');
+        const pref = QUALITY_LADDER.includes(prefRaw) ? prefRaw : 'original';
+        const metadataKnown = Array.isArray(available) && available.length > 0;
+        const pool = metadataKnown ? available : CONSERVATIVE_QUALITIES;
+        const resolvedPref = (!metadataKnown || pool.includes(pref)) ? pref : 'original';
         const prefBps = effectiveBitrateBps(resolvedPref, audioInfo);
 
         if (this.qualityPolicy === 'locked') {
@@ -427,15 +429,19 @@ export class RoomPlayer {
             return {quality: resolvedPref, autoAdjusted: false};
         }
         const now = performance.now();
-        if (this.autoAdjustedQuality && effectiveBitrateBps(this.activeEffectiveQuality, audioInfo) < prefBps) {
+        if (this.autoAdjustedQuality && Number.isFinite(this.lastDowngradeAt)
+            && effectiveBitrateBps(this.activeEffectiveQuality, audioInfo) < prefBps) {
             const cooled = now - this.lastDowngradeAt >= 45000;
             const stable = this.countRebuffersReadOnly(now) === 0;
-            const stepUp = stepUpQuality(this.activeEffectiveQuality, resolvedPref, pool, audioInfo);
+            const recoveryPool = (!metadataKnown && !pool.includes(resolvedPref))
+                ? QUALITY_LADDER.filter(q => pool.includes(q) || q === resolvedPref)
+                : pool;
+            const stepUp = stepUpQuality(this.activeEffectiveQuality, resolvedPref, recoveryPool, audioInfo);
             const bwOk = !this.rollingBps || this.rollingBps >= effectiveBitrateBps(stepUp, audioInfo) * 1.25;
             if (cooled && stable && bwOk) {
                 return {quality: stepUp, autoAdjusted: stepUp !== resolvedPref};
             }
-            if (pool.includes(this.activeEffectiveQuality)) {
+            if (!metadataKnown || pool.includes(this.activeEffectiveQuality)) {
                 return {quality: this.activeEffectiveQuality, autoAdjusted: this.activeEffectiveQuality !== resolvedPref};
             }
         }
@@ -443,7 +449,7 @@ export class RoomPlayer {
     }
 
     /** Commits adaptive quality state ONLY when actually transitioning to play a new track. */
-    commitTrackQuality(songId, available = CONSERVATIVE_QUALITIES, audioInfo = null, preferredOverride = null) {
+    commitTrackQuality(songId, available = null, audioInfo = null, preferredOverride = null) {
         this.lowBwStreak = 0;
         this.rebufferStart = -1;
         if (this.manualQualitySongId !== songId) this.manualQualitySongId = null;
@@ -451,6 +457,41 @@ export class RoomPlayer {
         this.activeEffectiveQuality = chosen.quality;
         this.autoAdjustedQuality = chosen.autoAdjusted;
         return chosen.quality;
+    }
+
+    /** Updates quality adaptation policy and immediately applies it to active room playback. */
+    setQualityPolicy(policy) {
+        if (!['adaptive', 'smooth', 'locked'].includes(policy)) return;
+        this.qualityPolicy = policy;
+        try { localStorage?.setItem?.('musiccloud_quality_policy', policy); } catch {}
+        this.manualQualitySongId = null;
+        this.lowBwStreak = 0;
+        if (policy === 'locked') {
+            this.lastDowngradeAt = -Infinity;
+            this.autoAdjustedQuality = false;
+        }
+        this.cancelAudioPreload();
+        if (this.nextPreload) {
+            this.nextPreload.audioWarmed = false;
+            this.nextPreload.quality = null;
+        }
+        const s = this.state;
+        if (!s?.song_id || this.loading) {
+            this.hooks.onLocalChange?.();
+            return;
+        }
+        const avail = typeof availableAudioQualities !== 'undefined' && Array.isArray(availableAudioQualities) && availableAudioQualities.length
+            ? availableAudioQualities : null;
+        const info = typeof currentAudioInfo !== 'undefined' ? currentAudioInfo : null;
+        const targetQ = this.commitTrackQuality(s.song_id, avail, info);
+        const curQ = typeof activeAudioQuality !== 'undefined' ? activeAudioQuality : this.activeEffectiveQuality;
+        if (targetQ !== curQ && typeof setAudioSource === 'function') {
+            setAudioSource(s.song_id, targetQ, {
+                autoplay: this.canEmitAudioNow(),
+                position: target(s, this.clock.now()) / 1000,
+            });
+        }
+        this.hooks.onLocalChange?.();
     }
 
     evaluateAdaptiveQuality() {

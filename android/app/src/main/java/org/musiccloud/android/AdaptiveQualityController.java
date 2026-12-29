@@ -100,6 +100,31 @@ final class AdaptiveQualityController {
         autoAdjusted = false;
     }
 
+    void onServerFallbackToOriginal() {
+        activeQuality = "original";
+        autoAdjusted = false;
+    }
+
+    /**
+     * Re-evaluates the effective quality for an already-loaded track when the user changes
+     * the adaptive quality policy or global preferred quality.
+     */
+    String applyPolicyOrPreferredChange(String songId, String preferred, List<String> available,
+                                        long sourceBitrateBps, String policy, boolean metered,
+                                        boolean inTogether, long nowMs, boolean resetDowngradeHistory) {
+        manualLockedSongId = "";
+        lowThroughputStreak = 0;
+        if (resetDowngradeHistory || POLICY_LOCKED.equals(policy)) {
+            lastDowngradeAtMs = -1L;
+            autoAdjusted = false;
+        }
+        Selection chosen = computeNextSelection(preferred, available, sourceBitrateBps,
+                policy, metered, inTogether, nowMs);
+        activeQuality = chosen.quality();
+        autoAdjusted = chosen.autoAdjusted();
+        return activeQuality;
+    }
+
     /**
      * Pure, read-only quality estimate for preloading the next track.
      * NEVER modifies manualLockedSongId, activeQuality, autoAdjusted, or rebuffer stats of the current track.
@@ -134,8 +159,12 @@ final class AdaptiveQualityController {
     private Selection computeNextSelection(String preferred, List<String> available, long sourceBitrateBps,
                                            String policy, boolean metered, boolean inTogether, long nowMs) {
         String pref = normalize(preferred);
-        List<String> pool = (available == null || available.isEmpty()) ? CONSERVATIVE_FALLBACK : available;
-        String resolvedPref = pool.contains(pref) ? pref : "original";
+        boolean metadataKnown = available != null && !available.isEmpty();
+        List<String> pool = metadataKnown ? available : CONSERVATIVE_FALLBACK;
+        // When /api/song_info/{id} is still loading (metadataKnown == false), preserve user's preferred
+        // quality (e.g. lossless / hires) rather than escalating up to original; /api/stream safely
+        // falls back and reports X-MusicCloud-Quality if the track does not support that tier.
+        String resolvedPref = (!metadataKnown || pool.contains(pref)) ? pref : "original";
         long prefBps = effectiveBitrateBps(resolvedPref, sourceBitrateBps);
 
         if (POLICY_LOCKED.equals(policy)) {
@@ -148,21 +177,31 @@ final class AdaptiveQualityController {
             }
             return new Selection(resolvedPref, false);
         }
-        // Gradual next-track recovery after previous temporary downgrade.
-        if (autoAdjusted && effectiveBitrateBps(activeQuality, sourceBitrateBps) < prefBps) {
-            boolean cooled = lastDowngradeAtMs < 0 || nowMs - lastDowngradeAtMs >= RECOVERY_COOLDOWN_MS;
+        // Gradual next-track recovery after a previous weak-network auto-downgrade.
+        if (autoAdjusted && lastDowngradeAtMs >= 0 && effectiveBitrateBps(activeQuality, sourceBitrateBps) < prefBps) {
+            boolean cooled = nowMs - lastDowngradeAtMs >= RECOVERY_COOLDOWN_MS;
             boolean stable = countRebuffersReadOnly(nowMs) == 0;
-            String steppedUp = stepUpOnce(activeQuality, resolvedPref, pool, sourceBitrateBps);
+            List<String> recoveryPool = (!metadataKnown && !pool.contains(resolvedPref))
+                    ? poolWithPreferred(pool, resolvedPref) : pool;
+            String steppedUp = stepUpOnce(activeQuality, resolvedPref, recoveryPool, sourceBitrateBps);
             long neededBps = effectiveBitrateBps(steppedUp, sourceBitrateBps);
             boolean bandwidthOk = rollingThroughputBps <= 0 || rollingThroughputBps >= Math.round(neededBps * 1.25);
             if (cooled && stable && bandwidthOk) {
                 return new Selection(steppedUp, !steppedUp.equals(resolvedPref));
             }
-            if (pool.contains(activeQuality)) {
+            if (!metadataKnown || pool.contains(activeQuality)) {
                 return new Selection(activeQuality, !activeQuality.equals(resolvedPref));
             }
         }
         return new Selection(resolvedPref, false);
+    }
+
+    private static List<String> poolWithPreferred(List<String> base, String preferred) {
+        java.util.ArrayList<String> merged = new java.util.ArrayList<>(LADDER.size());
+        for (String tier : LADDER) {
+            if (base.contains(tier) || tier.equals(preferred)) merged.add(tier);
+        }
+        return merged;
     }
 
     private int countRebuffersReadOnly(long nowMs) {

@@ -68,7 +68,7 @@ public final class PlaybackService extends MediaSessionService {
     // The activity and this service share the same process and main looper.
     private static WeakReference<PlaybackService> running = new WeakReference<>(null);
 
-    private record SongQualityMeta(List<String> available, long sourceBitrateBps) { }
+    private record SongQualityMeta(List<String> available, long sourceBitrateBps, boolean fromSongInfo) { }
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService reporter = Executors.newSingleThreadExecutor();
@@ -77,6 +77,11 @@ public final class PlaybackService extends MediaSessionService {
     private final Map<String, SongQualityMeta> songQualityCache = new ConcurrentHashMap<>();
     private final Set<String> loadingSongQuality = ConcurrentHashMap.newKeySet();
     private final Runnable accountChanged = () -> main.post(this::syncAccount);
+    private final SharedPreferences.OnSharedPreferenceChangeListener prefListener = (sp, key) -> {
+        if ("adaptive_quality_policy".equals(key)) {
+            main.post(() -> applyPolicyOrPreferredToCurrent(false));
+        }
+    };
     final LocalPlaybackGate gate = new LocalPlaybackGate();
     final AdaptiveQualityController adaptiveQuality = new AdaptiveQualityController();
     private SharedPreferences prefs;
@@ -110,6 +115,7 @@ public final class PlaybackService extends MediaSessionService {
     private long bufferingStartedAtMs = -1L;
     private long initialLoadStartedAtMs = -1L;
     private boolean trackEverReady;
+    private boolean replacingCurrentItem;
     private final Runnable resumeStream = () -> {
         if (player.getPlayWhenReady() && canRetry(player.getPlayerError())) player.prepare();
     };
@@ -131,6 +137,7 @@ public final class PlaybackService extends MediaSessionService {
     @Override public void onCreate() {
         super.onCreate();
         prefs = getSharedPreferences("native_preferences", MODE_PRIVATE);
+        prefs.registerOnSharedPreferenceChangeListener(prefListener);
         api = MusicCloudApi.get(this);
         transport = new PlaybackTransport(api, (uri, quality) -> main.post(() -> {
             if (session != null && account != null && QUALITIES.contains(quality)) {
@@ -139,6 +146,11 @@ public final class PlaybackService extends MediaSessionService {
                 if (requested != null && !"original".equals(requested) && "original".equals(quality)) {
                     String sid = songIdFromStreamUri(uri);
                     if (!sid.isEmpty()) markQualityUnavailable(sid, requested);
+                    MediaItem cur = player.getCurrentMediaItem();
+                    if (cur != null && cur.localConfiguration != null && uri.equals(cur.localConfiguration.uri)
+                            && "original".equals(prefs.getString("quality", "original"))) {
+                        adaptiveQuality.onServerFallbackToOriginal();
+                    }
                 }
                 updateQuality();
             }
@@ -298,6 +310,22 @@ public final class PlaybackService extends MediaSessionService {
         api.watchAccount(accountChanged);
         syncAccount();
         player.addListener(new Player.Listener() {
+            @Override public void onMediaItemTransition(MediaItem transitioned, int reason) {
+                if (session == null || replacingCurrentItem || together.active()) return;
+                if (account == null || transitioned == null || !transitioned.mediaId.matches("[1-9][0-9]*")) return;
+                ensureSongQualityLoaded(transitioned.mediaId);
+                String policy = prefs.getString("adaptive_quality_policy", AdaptiveQualityController.POLICY_ADAPTIVE);
+                String pref = prefs.getString("quality", "original");
+                String chosen = adaptiveQuality.selectForNewTrack(transitioned.mediaId, pref,
+                        availableQualitiesFor(transitioned.mediaId), sourceBitrateFor(transitioned.mediaId),
+                        policy, isMeteredNetwork(), false, SystemClock.elapsedRealtime());
+                if (!chosen.equals(requestedQuality(transitioned))) {
+                    switchQualityPreservingState(chosen, player.getCurrentPosition(), adaptiveQuality.isAutoAdjusted());
+                } else {
+                    updateQuality();
+                }
+            }
+
             @Override public void onEvents(Player state, Player.Events events) {
                 if (session == null) return;
                 long now = SystemClock.elapsedRealtime();
@@ -458,20 +486,25 @@ public final class PlaybackService extends MediaSessionService {
 
     private void markQualityUnavailable(String songId, String quality) {
         SongQualityMeta existing = songQualityCache.get(songId);
-        List<String> base = existing != null ? existing.available() : AdaptiveQualityController.CONSERVATIVE_FALLBACK;
+        List<String> base = existing != null ? existing.available() : AdaptiveQualityController.LADDER;
         List<String> filtered = new ArrayList<>();
         for (String q : base) {
             if (!q.equals(quality)) filtered.add(q);
         }
         if (filtered.isEmpty()) filtered.add("original");
         songQualityCache.put(songId, new SongQualityMeta(java.util.Collections.unmodifiableList(filtered),
-                existing == null ? 0L : existing.sourceBitrateBps()));
+                existing == null ? 0L : existing.sourceBitrateBps(),
+                existing != null && existing.fromSongInfo()));
     }
 
+    /**
+     * Returns confirmed available qualities for {@code songId}, or {@code null} if {@code /api/song_info}
+     * has not completed yet so preferred lossless/Hi-Res is not prematurely rejected.
+     */
     List<String> availableQualitiesFor(String songId) {
-        if (songId == null || songId.isEmpty()) return AdaptiveQualityController.CONSERVATIVE_FALLBACK;
+        if (songId == null || songId.isEmpty()) return null;
         SongQualityMeta meta = songQualityCache.get(songId);
-        return meta != null ? meta.available() : AdaptiveQualityController.CONSERVATIVE_FALLBACK;
+        return meta != null ? meta.available() : null;
     }
 
     long sourceBitrateFor(String songId) {
@@ -482,7 +515,8 @@ public final class PlaybackService extends MediaSessionService {
 
     void ensureSongQualityLoaded(String songId) {
         if (session == null || account == null || songId == null || !songId.matches("[1-9][0-9]*")) return;
-        if (songQualityCache.containsKey(songId) || !loadingSongQuality.add(songId)) return;
+        SongQualityMeta cached = songQualityCache.get(songId);
+        if ((cached != null && cached.fromSongInfo()) || !loadingSongQuality.add(songId)) return;
         MusicCloudApi.Account owner = account;
         reporter.execute(() -> {
             try {
@@ -494,7 +528,7 @@ public final class PlaybackService extends MediaSessionService {
                     int bits = info.optInt("bits_per_sample", 0);
                     if (sr > 0 && bits > 0) bps = Math.round(sr * (long) bits * 2L * 0.65);
                 }
-                songQualityCache.put(songId, new SongQualityMeta(parsed.available, bps));
+                songQualityCache.put(songId, new SongQualityMeta(parsed.available, bps, true));
             } catch (Exception ignored) {
                 // Keep conservative fallback if offline or unavailable.
             } finally {
@@ -543,7 +577,12 @@ public final class PlaybackService extends MediaSessionService {
             boolean bufferedEnough = bufferedAhead >= 8_000L || (remaining >= 0 && bufferedAhead + 500L >= remaining);
             if (nextIdx != C.INDEX_UNSET && remaining >= 0 && remaining <= 16_000L && bufferedEnough) {
                 MediaItem nextItem = player.getMediaItemAt(nextIdx);
-                preloadCache.preloadNext(nextItem.mediaId, requestedQuality(nextItem));
+                ensureSongQualityLoaded(nextItem.mediaId);
+                String pref = prefs.getString("quality", "original");
+                String nextQuality = adaptiveQuality.peekQualityForNextTrack(nextItem.mediaId, pref,
+                        availableQualitiesFor(nextItem.mediaId), sourceBitrateFor(nextItem.mediaId),
+                        policy, isMeteredNetwork(), false, now);
+                preloadCache.preloadNext(nextItem.mediaId, nextQuality);
             }
         }
     }
@@ -606,12 +645,8 @@ public final class PlaybackService extends MediaSessionService {
             if (SET_QUALITY.equals(command)) {
                 String quality = qualityOrOriginal(args.getString(QUALITY, "original"));
                 MediaItem current = player.getCurrentMediaItem();
-                if (current != null && args.getBoolean("preferred")) {
-                    adaptiveQuality.markManualSelection(current.mediaId, quality);
-                    int index = player.getCurrentMediaItemIndex();
-                    updateQueueQuality(0, index, quality);
-                    updateQueueQuality(index + 1, player.getMediaItemCount(), quality);
-                    changeQuality(quality, false);
+                if (args.getBoolean("preferred")) {
+                    applyPolicyOrPreferredToCurrent(true);
                 } else if (current != null && current.mediaId.equals(args.getString(MEDIA_ID))) {
                     adaptiveQuality.markManualSelection(current.mediaId, quality);
                     changeQuality(quality, false);
@@ -656,6 +691,34 @@ public final class PlaybackService extends MediaSessionService {
         updateQuality();
     }
 
+    void applyPolicyOrPreferredToCurrent(boolean resetDowngradeHistory) {
+        if (session == null || player == null) return;
+        if (preloadCache != null) preloadCache.cancelPreload();
+        String policy = prefs.getString("adaptive_quality_policy", AdaptiveQualityController.POLICY_ADAPTIVE);
+        String pref = qualityOrOriginal(prefs.getString("quality", "original"));
+        boolean inTogether = together != null && together.active();
+        if (!inTogether && player.getMediaItemCount() > 0) {
+            int index = player.getCurrentMediaItemIndex();
+            if (index >= 0) {
+                updateQueueQuality(0, index, pref);
+                updateQueueQuality(index + 1, player.getMediaItemCount(), pref);
+            }
+        }
+        MediaItem current = player.getCurrentMediaItem();
+        if ((account == null && !inTogether) || current == null || !current.mediaId.matches("[1-9][0-9]*")) return;
+        ensureSongQualityLoaded(current.mediaId);
+        String target = adaptiveQuality.applyPolicyOrPreferredChange(
+                current.mediaId, pref, availableQualitiesFor(current.mediaId),
+                sourceBitrateFor(current.mediaId), policy, isMeteredNetwork(),
+                inTogether, SystemClock.elapsedRealtime(), resetDowngradeHistory);
+        if (!requestedQuality(current).equals(target)) {
+            changeQuality(target, adaptiveQuality.isAutoAdjusted());
+        } else {
+            updateQuality();
+            if (inTogether) together.changed();
+        }
+    }
+
     private void changeQuality(String quality, boolean autoAdjusted) {
         long position = together.active() ? together.authoritativePosition() : player.getCurrentPosition();
         switchQualityPreservingState(quality, position, autoAdjusted);
@@ -669,9 +732,14 @@ public final class PlaybackService extends MediaSessionService {
         boolean shouldKeepPlaying = together.active()
                 ? gate.canEmitAudio(together.wantsAuthoritativePlayback())
                 : (player.getPlayWhenReady() && gate.canEmitAudio(true));
-        player.replaceMediaItem(index, withQuality(item, quality));
-        player.seekTo(index, Math.max(0L, targetPositionMs));
-        player.prepare();
+        replacingCurrentItem = true;
+        try {
+            player.replaceMediaItem(index, withQuality(item, quality));
+            player.seekTo(index, Math.max(0L, targetPositionMs));
+            player.prepare();
+        } finally {
+            replacingCurrentItem = false;
+        }
         // Never allow quality switching to bypass active audio focus or headset-lost blockers.
         if (shouldKeepPlaying) emitAudioIfPermitted(true, together.active());
         else player.setPlayWhenReady(false);
@@ -698,12 +766,17 @@ public final class PlaybackService extends MediaSessionService {
     }
 
     private void updateArtwork(String id, Uri cover) {
-        for (int i = 0; i < player.getMediaItemCount(); i++) {
-            MediaItem item = player.getMediaItemAt(i);
-            if (item.mediaId.equals(id) && !Objects.equals(item.mediaMetadata.artworkUri, cover)) {
-                player.replaceMediaItem(i, item.buildUpon()
-                        .setMediaMetadata(item.mediaMetadata.buildUpon().setArtworkUri(cover).build()).build());
+        replacingCurrentItem = true;
+        try {
+            for (int i = 0; i < player.getMediaItemCount(); i++) {
+                MediaItem item = player.getMediaItemAt(i);
+                if (item.mediaId.equals(id) && !Objects.equals(item.mediaMetadata.artworkUri, cover)) {
+                    player.replaceMediaItem(i, item.buildUpon()
+                            .setMediaMetadata(item.mediaMetadata.buildUpon().setArtworkUri(cover).build()).build());
+                }
             }
+        } finally {
+            replacingCurrentItem = false;
         }
     }
 
@@ -761,6 +834,7 @@ public final class PlaybackService extends MediaSessionService {
 
     private void releasePlayback() {
         if (session == null) return;
+        if (prefs != null) prefs.unregisterOnSharedPreferenceChangeListener(prefListener);
         gate.markSessionEnded();
         together.disconnect(false);
         api.unwatchAccount(accountChanged);

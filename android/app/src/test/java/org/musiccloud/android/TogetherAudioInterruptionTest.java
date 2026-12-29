@@ -1360,4 +1360,128 @@ public class TogetherAudioInterruptionTest {
             svc.destroy();
         }
     }
+
+    @Test public void preferredLosslessPreservedBeforeMetadataAndLivePolicySwitchSyncsUiAndQueueEta() throws Exception {
+        // 1. Before /api/song_info finishes (available == null), preferred lossless/hires MUST NOT escalate to original
+        AdaptiveQualityController aq = new AdaptiveQualityController();
+        assertEquals("lossless", aq.selectForNewTrack("42", "lossless", null,
+                AdaptiveQualityController.POLICY_ADAPTIVE, false, true, 1000L));
+        assertFalse(aq.isAutoAdjusted());
+        assertEquals("lossless", aq.selectForNewTrack("42", "lossless", null,
+                AdaptiveQualityController.POLICY_LOCKED, true, true, 1000L));
+        assertEquals("hires", aq.peekQualityForNextTrack("43", "hires", null,
+                AdaptiveQualityController.POLICY_LOCKED, false, true, 1000L));
+        assertEquals("high", aq.selectForNewTrack("42", "lossless", null,
+                AdaptiveQualityController.POLICY_SMOOTH, false, true, 1000L));
+        assertTrue(aq.isAutoAdjusted());
+        // Once song_info confirms MP3 without lossless, falls back to original
+        assertEquals("original", aq.selectForNewTrack("44", "lossless",
+                Arrays.asList("original", "high", "standard"),
+                AdaptiveQualityController.POLICY_LOCKED, false, true, 2000L));
+
+        // 2. Live policy switch in Together immediately switches active stream quality & syncs AccountScreen + Queue ETA
+        var app = RuntimeEnvironment.getApplication();
+        shadowOf(app).declareComponentUnbindable(new android.content.ComponentName(app, PlaybackService.class));
+        SharedPreferences prefs = app.getSharedPreferences("native_preferences", Context.MODE_PRIVATE);
+        prefs.edit()
+                .putString("quality", "lossless")
+                .putString("adaptive_quality_policy", AdaptiveQualityController.POLICY_SMOOTH)
+                .apply();
+        var svc = Robolectric.buildService(PlaybackService.class).create();
+        try (var host = Robolectric.buildActivity(MainActivity.class).setup()) {
+            MainActivity activity = host.get();
+            activity.profile = json("UserID", 1, "Nickname", "Administrator", "Username", "admin");
+            var showHome = MainActivity.class.getDeclaredMethod("showHome");
+            showHome.setAccessible(true);
+            showHome.invoke(activity);
+            AccountScreen accountScreen = (AccountScreen) reflectField(activity, "settings").get(activity);
+            android.widget.TextView adaptiveRow = (android.widget.TextView)
+                    reflectField(accountScreen, "adaptiveQualityRow").get(accountScreen);
+            assertEquals("优先流畅", adaptiveRow.getText().toString());
+
+            TogetherPlayer tp = PlaybackService.together();
+            ExoPlayer exo = (ExoPlayer) reflectField(svc.get(), "player").get(svc.get());
+            Map<Long, MusicCatalog.Song> catalog = new HashMap<>();
+            JSONArray bigQueue = new JSONArray();
+            for (int i = 1; i <= 60; i++) {
+                catalog.put((long) i, new MusicCatalog.Song(i, "Aoharu " + i, List.of("Aice room"),
+                        "Blue Archive", "", "", 120_000L, false, false, 0));
+                bigQueue.put(json("entry_id", "qe" + i, "song_id", i, "duration_ms", 120_000L,
+                        "user_id", 1L, "name", "Administrator"));
+            }
+            @SuppressWarnings("unchecked")
+            Map<Long, MusicCatalog.Song> tpSongs = (Map<Long, MusicCatalog.Song>) reflectField(tp, "songs").get(tp);
+            tpSongs.putAll(catalog);
+            tp.uid = 1L;
+            tp.wire = new TogetherWire(null, (r, l) -> { throw new AssertionError("no net"); }, tp);
+            tp.wire.ready = true;
+            tp.wire.status = "已连接";
+            List<JSONObject> sent = new ArrayList<>();
+            reflectField(tp.wire, "socket").set(tp.wire, mockCapturingSocket(sent));
+
+            JSONArray members = new JSONArray().put(json("user_id", 1, "name", "Administrator",
+                    "avatar", "", "role", "owner", "online", true, "devices", 1, "ready_state", "ready"));
+            tp.packet(json("type", "STATE", "state", json("room_id", "r-qual", "owner_id", 1,
+                    "created_at_ms", 500, "capacity", 10, "seq", 1, "revision", 1, "queue_revision", 1,
+                    "preset", "shared", "rights", new JSONArray().put("add").put("skip"), "chat", true,
+                    "mode", "order", "song_id", 1, "playback_id", "pb-qual-1", "playing", true,
+                    "playback_rate", 1.0, "position_ms", 10_000L, "updated_at_ms", 1000L,
+                    "members", members, "queue", bigQueue,
+                    "current", bigQueue.optJSONObject(0), "next", bigQueue.optJSONObject(1),
+                    "history", new JSONArray(), "votes", new JSONArray(), "events", new JSONArray())));
+            shadowOf(Looper.getMainLooper()).idle();
+
+            // Started under POLICY_SMOOTH -> high (320kbps), NOT original!
+            assertNotNull(exo.getCurrentMediaItem());
+            assertEquals("high", exo.getCurrentMediaItem().localConfiguration.uri.getQueryParameter("quality"));
+
+            // Switch policy to POLICY_LOCKED ("始终使用首选音质") -> immediately switches active stream to lossless!
+            prefs.edit().putString("adaptive_quality_policy", AdaptiveQualityController.POLICY_LOCKED).apply();
+            shadowOf(Looper.getMainLooper()).idle();
+            assertEquals("lossless", exo.getCurrentMediaItem().localConfiguration.uri.getQueryParameter("quality"));
+            assertFalse(svc.get().adaptiveQuality.isAutoAdjusted());
+
+            // Switch policy back to POLICY_ADAPTIVE -> stays lossless (never escalates to original!)
+            prefs.edit().putString("adaptive_quality_policy", AdaptiveQualityController.POLICY_ADAPTIVE).apply();
+            shadowOf(Looper.getMainLooper()).idle();
+            assertEquals("lossless", exo.getCurrentMediaItem().localConfiguration.uri.getQueryParameter("quality"));
+
+            // Refresh AccountScreen and verify UI sync + TogetherDialog queue ETA dedicated 3rd line without truncation
+            activity.refreshPlaybackPreferences();
+            assertEquals("智能适应网络（推荐）", adaptiveRow.getText().toString());
+
+            var dialog = new TogetherDialog(activity, tp, catalog);
+            dialog.show();
+            shadowOf(Looper.getMainLooper()).idle();
+
+            // Check WaitInfo formatting for >= 60 minutes (row 50 ahead = 49 songs ~ 99 min -> 1 小时 39 分后)
+            var snap = TogetherQueueEstimator.compute(tp.state, 10_000L, 0L);
+            String eta50 = snap.get("qe50").formattedEta();
+            assertTrue("Expected hour+minute ETA, got: " + eta50, eta50.contains("小时") && eta50.startsWith("预计 "));
+
+            // Measure & lay out queue RecyclerView on a narrow 340dp phone screen and verify ETA line is visible & unclipped
+            int narrowWidth = activity.ui.dp(340);
+            dialog.queueList.scrollToPosition(49);
+            dialog.queueList.measure(
+                    android.view.View.MeasureSpec.makeMeasureSpec(narrowWidth, android.view.View.MeasureSpec.EXACTLY),
+                    android.view.View.MeasureSpec.makeMeasureSpec(activity.ui.dp(360), android.view.View.MeasureSpec.EXACTLY));
+            dialog.queueList.layout(0, 0, narrowWidth, activity.ui.dp(360));
+            var vh = dialog.queueList.findViewHolderForAdapterPosition(49);
+            assertNotNull(vh);
+            android.widget.TextView subView = (android.widget.TextView) reflectField(vh, "sub").get(vh);
+            android.widget.TextView metaView = (android.widget.TextView) reflectField(vh, "meta").get(vh);
+            assertEquals("Aice room · 你点的", subView.getText().toString());
+            assertEquals(android.view.View.VISIBLE, metaView.getVisibility());
+            assertTrue(metaView.getText().toString().contains("前面还有 48 首"));
+            assertTrue(metaView.getText().toString().contains(eta50));
+            assertNotNull(metaView.getLayout());
+            int lastLine = metaView.getLayout().getLineCount() - 1;
+            assertEquals("ETA line must not be truncated with ellipsis", 0,
+                    metaView.getLayout().getEllipsisCount(lastLine));
+            dialog.close();
+        } finally {
+            prefs.edit().remove("quality").remove("adaptive_quality_policy").apply();
+            svc.destroy();
+        }
+    }
 }

@@ -192,8 +192,15 @@ final class AccountScreen {
         name.setText(text(profile, "Nickname"));
         username.setText(text(profile, "Username"));
         activity.covers.show(avatar, text(profile, "AvatarUrl"), R.drawable.ic_person);
-        refreshQuality();
+        refreshPlaybackPreferences();
         detail(weather, WeatherRegion.profilePath(profile));
+    }
+
+    void refreshPlaybackPreferences() {
+        refreshQuality();
+        detail(adaptiveQualityRow, adaptivePolicyLabel());
+        detail(preloadNextRow, preloadModeLabel());
+        detail(mediaControlRow, mediaControlLabel());
     }
 
     void visualizerPreference(boolean enabled, boolean saving) {

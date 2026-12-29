@@ -248,7 +248,14 @@ export function queueWaitInfo(state, currentProgressMs, startDelayMs = 0) {
         if (reliable) {
             if (waitMs < 20000) etaLabel = '即将播放';
             else if (waitMs < 60000) etaLabel = '预计不到 1 分钟';
-            else etaLabel = `预计 ${Math.max(1, Math.round(waitMs / 60000))} 分钟后播放`;
+            else {
+                const mins = Math.max(1, Math.round(waitMs / 60000));
+                if (mins < 60) etaLabel = `预计 ${mins} 分钟后`;
+                else {
+                    const hrs = Math.floor(mins / 60), rem = mins % 60;
+                    etaLabel = rem === 0 ? `预计 ${hrs} 小时后` : `预计 ${hrs} 小时 ${rem} 分后`;
+                }
+            }
         }
         byEntryId.set(entry.entry_id, {
             aheadCount: k,

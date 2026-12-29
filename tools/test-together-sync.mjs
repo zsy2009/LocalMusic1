@@ -416,6 +416,45 @@ assert.equal(correction(360, true, false, false).seek, true); // non-dynamic >= 
     rp3.reportReady('ready');
     rp3.reportReady('failed');
     assert.deepEqual(readyMsgs, []);
+
+    // 7l. Preferred lossless preserved before song_info loads, live setQualityPolicy switch, and >=60m ETA format
+    globalThis.preferredAudioQuality = () => 'lossless';
+    const rp4 = new RoomPlayer({now: () => 5000}, () => {});
+    rp4.qualityPolicy = 'adaptive';
+    assert.deepEqual(rp4.peekNextQuality(null, null), {quality: 'lossless', autoAdjusted: false});
+    rp4.qualityPolicy = 'locked';
+    assert.deepEqual(rp4.peekNextQuality(null, null), {quality: 'lossless', autoAdjusted: false});
+    rp4.qualityPolicy = 'smooth';
+    assert.deepEqual(rp4.peekNextQuality(null, null), {quality: 'high', autoAdjusted: true});
+
+    const switchedSources = [];
+    globalThis.availableAudioQualities = ['original', 'hires', 'lossless', 'high', 'standard'];
+    globalThis.currentAudioInfo = {is_lossless: true, sample_rate: 192000, bits_per_sample: 24, bit_rate: 6000000};
+    globalThis.activeAudioQuality = 'high';
+    globalThis.setAudioSource = (id, q, opts) => {
+        globalThis.activeAudioQuality = q;
+        switchedSources.push({id, q, pos: opts.position});
+    };
+    rp4.state = {playback_id: 'p-live', song_id: 88, current: {song_id: 88, duration_ms: 180000},
+        playing: true, start_at_ms: null, position_ms: 20000, updated_at_ms: 5000, playback_rate: 1};
+    rp4.setQualityPolicy('locked');
+    assert.equal(switchedSources.length, 1);
+    assert.equal(switchedSources[0].q, 'lossless');
+    rp4.setQualityPolicy('smooth');
+    assert.equal(switchedSources.length, 2);
+    assert.equal(switchedSources[1].q, 'high');
+    rp4.setQualityPolicy('adaptive');
+    assert.equal(switchedSources.length, 3);
+    assert.equal(switchedSources[2].q, 'lossless');
+
+    // Long queue >= 60 min formats hours + minutes cleanly
+    const longQ = Array.from({length: 50}, (_, idx) => ({
+        entry_id: 'lq' + idx, song_id: idx + 1, duration_ms: 120000, user_id: 1, name: 'Admin',
+    }));
+    const longWait = queueWaitInfo({preset: 'shared', mode: 'order', playing: true, playback_rate: 1,
+        current: longQ[0], queue: longQ}, 0, 0);
+    const eta49 = longWait.byEntryId.get('lq49').etaLabel;
+    assert.ok(eta49.includes('小时') && eta49.startsWith('预计 '), `Expected hour+min ETA, got ${eta49}`);
 }
 
-console.log('PASS: SyncClock, SyncController (P0-02), NetworkHealth (P1-07), queueWaitInfo (P1-06), findDuplicateSong (P1-05), RoomPlayer R1+R2+R3 QA regressions');
+console.log('PASS: SyncClock, SyncController (P0-02), NetworkHealth (P1-07), queueWaitInfo (P1-06), findDuplicateSong (P1-05), RoomPlayer R1+R2+R3+Quality/ETA regressions');

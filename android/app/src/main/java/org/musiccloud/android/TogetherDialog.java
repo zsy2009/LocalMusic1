@@ -889,6 +889,13 @@ final class TogetherDialog {
         ui.dialog(title).setItems(labels, (d, i) -> select.accept(i)).setNegativeButton("取消", null).show();
     }
 
+    private void chooseSingle(String title, String[] labels, int selected, IntConsumer select) {
+        ui.dialog(title).setSingleChoiceItems(labels, selected, (d, i) -> {
+            d.dismiss();
+            select.accept(i);
+        }).setNegativeButton("取消", null).show();
+    }
+
     private void confirm(String text, Runnable action) {
         ui.dialog(text).setPositiveButton("确认", (d, i) -> action.run()).setNegativeButton("取消", null).show();
     }
@@ -935,7 +942,7 @@ final class TogetherDialog {
         ui.add(lobbyFields, ui.text(BuildConfig.VERSION_NAME + BuildConfig.RELEASE_SUFFIX
                 + "  ·  私密房间  ·  最多 10 人", 13, R.color.music_on_variant), 4);
         LinearLayout card = lobbyCard("创建房间", "沿用当前歌曲和进度，也可以先建空房再点歌。");
-        ui.add(card, ui.textButton("模式 · " + PRESET_NAMES[preset], () -> choose("选择房间模式", PRESET_NAMES,
+        ui.add(card, ui.textButton("模式 · " + PRESET_NAMES[preset], () -> chooseSingle("选择房间模式", PRESET_NAMES, preset,
                 i -> { preset = i; render(); })), 9);
         ui.add(card, ui.text(HINTS[preset], 13, R.color.music_on_variant), 4);
         checkRow(lobbyFields, "导入个人播放队列（最多 200 首）", inherit, v -> inherit = v);
@@ -1233,10 +1240,16 @@ final class TogetherDialog {
             labels.setPaddingRelative(ui.dp(10), 0, ui.dp(6), 0);
             TextView title = ui.text("", viewType == 0 ? 15 : 14, R.color.music_on_surface);
             TextView sub = ui.text("", 12, R.color.music_on_variant);
+            TextView meta = ui.text("", 11, R.color.music_on_variant);
             NativeViews.truncate(title, 1);
             NativeViews.truncate(sub, 1);
+            NativeViews.truncate(meta, 2);
+            LinearLayout.LayoutParams metaParams = new LinearLayout.LayoutParams(FILL, WRAP);
+            metaParams.topMargin = ui.dp(1);
+            meta.setVisibility(View.GONE);
             labels.addView(title);
             labels.addView(sub);
+            labels.addView(meta, metaParams);
             row.addView(labels, new LinearLayout.LayoutParams(0, WRAP, 1));
 
             TextView duration = ui.text("", 11, R.color.music_on_variant);
@@ -1249,7 +1262,7 @@ final class TogetherDialog {
             more.setMinimumHeight(ui.dp(38));
             more.setImageTintList(ColorStateList.valueOf(ui.color(R.color.music_on_variant)));
             row.addView(more, new LinearLayout.LayoutParams(ui.dp(38), ui.dp(38)));
-            return new SongRowHolder(row, cover, title, sub, duration, more);
+            return new SongRowHolder(row, cover, title, sub, meta, duration, more);
         }
 
         @Override public void onBindViewHolder(RecyclerView.ViewHolder holder, int position, List<Object> payloads) {
@@ -1282,21 +1295,6 @@ final class TogetherDialog {
             h.title.setTextColor(ui.color(item.isCurrent() ? R.color.music_primary : R.color.music_on_surface));
 
             SpannableStringBuilder sub = new SpannableStringBuilder();
-            if (item.kind() == 0) {
-                if (item.isCurrent()) {
-                    String badge = "正在播放 · ";
-                    sub.append(badge);
-                    sub.setSpan(new ForegroundColorSpan(ui.color(R.color.music_primary)),
-                            0, badge.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                    sub.setSpan(new StyleSpan(Typeface.BOLD), 0, badge.length() - 3, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                } else if (item.isNext()) {
-                    String badge = "下一首 · ";
-                    sub.append(badge);
-                    sub.setSpan(new ForegroundColorSpan(ui.color(R.color.music_primary)),
-                            0, badge.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                    sub.setSpan(new StyleSpan(Typeface.BOLD), 0, badge.length() - 3, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                }
-            }
             if (!artist.isEmpty()) sub.append(artist).append(" · ");
             if (item.kind() == 0 && !item.isCurrent() && item.isMine()) {
                 int start = sub.length();
@@ -1307,13 +1305,34 @@ final class TogetherDialog {
             } else {
                 sub.append(item.requester()).append(item.kind() == 2 ? " 播过" : " 点播");
             }
-            if (item.kind() == 0 && !item.isCurrent() && !item.isNext() && item.aheadCount() > 0) {
-                sub.append(" · 前面还有 ").append(String.valueOf(item.aheadCount())).append(" 首");
-            }
-            if (item.kind() == 0 && !item.isCurrent() && !item.etaLabel().isEmpty()) {
-                sub.append(" · ").append(item.etaLabel());
-            }
             h.sub.setText(sub);
+
+            SpannableStringBuilder meta = new SpannableStringBuilder();
+            if (item.kind() == 0) {
+                if (item.isCurrent()) {
+                    meta.append("正在播放");
+                    meta.setSpan(new ForegroundColorSpan(ui.color(R.color.music_primary)),
+                            0, meta.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    meta.setSpan(new StyleSpan(Typeface.BOLD), 0, meta.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                } else if (item.isNext()) {
+                    meta.append("下一首");
+                    int badgeEnd = meta.length();
+                    meta.setSpan(new ForegroundColorSpan(ui.color(R.color.music_primary)),
+                            0, badgeEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    meta.setSpan(new StyleSpan(Typeface.BOLD), 0, badgeEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    if (!item.etaLabel().isEmpty()) meta.append(" · ").append(item.etaLabel());
+                } else {
+                    if (item.aheadCount() > 0) {
+                        meta.append("前面还有 ").append(String.valueOf(item.aheadCount())).append(" 首");
+                    }
+                    if (!item.etaLabel().isEmpty()) {
+                        if (meta.length() > 0) meta.append(" · ");
+                        meta.append(item.etaLabel());
+                    }
+                }
+            }
+            h.meta.setText(meta);
+            h.meta.setVisibility(meta.length() > 0 ? View.VISIBLE : View.GONE);
 
             long dur = item.durationMs() > 0 ? item.durationMs() : (song == null ? 0 : song.durationMs());
             setTextIfChanged(h.duration, dur > 0 ? MusicCatalog.clock(dur) : "");
@@ -1429,16 +1448,18 @@ final class TogetherDialog {
         final ImageView cover;
         final TextView title;
         final TextView sub;
+        final TextView meta;
         final TextView duration;
         final ImageButton more;
 
-        SongRowHolder(LinearLayout row, ImageView cover, TextView title, TextView sub,
+        SongRowHolder(LinearLayout row, ImageView cover, TextView title, TextView sub, TextView meta,
                       TextView duration, ImageButton more) {
             super(row);
             this.row = row;
             this.cover = cover;
             this.title = title;
             this.sub = sub;
+            this.meta = meta;
             this.duration = duration;
             this.more = more;
         }
@@ -1966,8 +1987,11 @@ final class TogetherDialog {
         ui.add(settingsFields, ui.textButton("提前加载下一首 · " + preloadLabel, () -> {
             String[] keys = {PlaybackPreloadCache.MODE_OFF, PlaybackPreloadCache.MODE_SMART, PlaybackPreloadCache.MODE_WIFI_ONLY};
             String[] names = {"关闭", "智能预加载（推荐）", "仅 Wi-Fi"};
-            choose("提前加载下一首", names, i -> {
+            int selected = Math.max(0, Arrays.asList(keys).indexOf(
+                    prefs.getString("preload_next_mode", PlaybackPreloadCache.MODE_SMART)));
+            chooseSingle("提前加载下一首", names, selected, i -> {
                 prefs.edit().putString("preload_next_mode", keys[i]).apply();
+                activity.refreshPlaybackPreferences();
                 localSettingsVersion++;
                 render();
             });
@@ -1975,12 +1999,15 @@ final class TogetherDialog {
 
         String qualityPolicy = prefs.getString("adaptive_quality_policy", AdaptiveQualityController.POLICY_ADAPTIVE);
         String qualityLabel = AdaptiveQualityController.POLICY_SMOOTH.equals(qualityPolicy) ? "优先流畅"
-                : AdaptiveQualityController.POLICY_LOCKED.equals(qualityPolicy) ? "始终首选" : "智能适应";
+                : AdaptiveQualityController.POLICY_LOCKED.equals(qualityPolicy) ? "始终使用首选音质" : "智能适应网络";
         ui.add(settingsFields, ui.textButton("音质适应策略 · " + qualityLabel, () -> {
             String[] keys = {AdaptiveQualityController.POLICY_ADAPTIVE, AdaptiveQualityController.POLICY_SMOOTH, AdaptiveQualityController.POLICY_LOCKED};
             String[] names = {"智能适应网络（推荐）", "优先流畅", "始终使用首选音质"};
-            choose("音质适应策略", names, i -> {
+            int selected = Math.max(0, Arrays.asList(keys).indexOf(
+                    prefs.getString("adaptive_quality_policy", AdaptiveQualityController.POLICY_ADAPTIVE)));
+            chooseSingle("音质适应策略", names, selected, i -> {
                 prefs.edit().putString("adaptive_quality_policy", keys[i]).apply();
+                activity.refreshPlaybackPreferences();
                 localSettingsVersion++;
                 render();
             });
@@ -1990,8 +2017,10 @@ final class TogetherDialog {
         ui.add(settingsFields, ui.textButton("耳机与系统媒体控制 · " + ("room".equals(mediaPolicy) ? "按房间权限" : "仅控制本机"), () -> {
             String[] keys = {"local", "room"};
             String[] names = {"仅控制本机（推荐）", "按房间权限控制播放"};
-            choose("耳机与系统媒体控制", names, i -> {
+            int selected = "room".equals(prefs.getString("together_media_control", "local")) ? 1 : 0;
+            chooseSingle("耳机与系统媒体控制", names, selected, i -> {
                 prefs.edit().putString("together_media_control", keys[i]).apply();
+                activity.refreshPlaybackPreferences();
                 localSettingsVersion++;
                 render();
             });
@@ -2001,13 +2030,13 @@ final class TogetherDialog {
             ui.add(settingsFields, ui.text("按队列顺序播放，播完等待下一次点歌。", 13, R.color.music_on_variant), 6);
         } else if (room.can("manage")) {
             ui.add(settingsFields, ui.textButton("播放模式 · " + MODE_NAMES[modeIdx],
-                    () -> choose("播放模式", MODE_NAMES, i -> room.command("MODE", "mode", MODES[i]))), 6);
+                    () -> chooseSingle("播放模式", MODE_NAMES, modeIdx, i -> room.command("MODE", "mode", MODES[i]))), 6);
         }
         if (!owner) return;
         ui.add(settingsFields, ui.title("房主权限管理", 14), 14);
         ui.add(settingsFields, ui.text("切换模式预设会重置下方五项成员权限。", 12, R.color.music_on_variant), 2);
         ui.add(settingsFields, ui.textButton("模式预设 · " + PRESET_NAMES[presetIdx],
-                () -> choose("房间模式", PRESET_NAMES, i -> room.command("SETTINGS", "preset", PRESETS[i]))), 6);
+                () -> chooseSingle("房间模式", PRESET_NAMES, presetIdx, i -> room.command("SETTINGS", "preset", PRESETS[i]))), 6);
         JSONArray old = s.optJSONArray("rights");
         if (old == null) old = new JSONArray();
         JSONArray currentRights = old;
