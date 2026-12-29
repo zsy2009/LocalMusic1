@@ -81,6 +81,11 @@ final class PlaybackScreen {
     private final ValueAnimator bufferingMotion = new ValueAnimator();
     private float bufferingProgress;
     private boolean bufferingVisible;
+    private String headingBase = "";
+    private String headingSuffix = "";
+    private final Actions actions;
+    private boolean roomWaitingMode;
+    private Runnable waitingAddAction;
     private final TextView playerStatus;
     private final LinearLayout controls;
     private final TextView elapsed;
@@ -118,6 +123,8 @@ final class PlaybackScreen {
     PlaybackScreen(NativeViews ui, CoverImages covers, Actions actions) {
         this.ui = ui;
         this.covers = covers;
+        this.actions = actions;
+        this.headingBase = ui.context.getString(R.string.now_playing);
         mini = ui.column();
         mini.setBackground(ui.surface(R.color.music_surface_high, 20));
         mini.setClipToOutline(true);
@@ -197,7 +204,10 @@ final class PlaybackScreen {
         quality.setPadding(ui.dp(12), 0, ui.dp(12), 0);
         quality.setLines(1);
         quality.setBackground(ui.surface(R.color.music_primary_container, 12));
-        ui.clickable(quality, actions::songQuality);
+        ui.clickable(quality, () -> {
+            if (roomWaitingMode && waitingAddAction != null) waitingAddAction.run();
+            else actions.songQuality();
+        });
         quality.setVisibility(View.GONE);
         LinearLayout.LayoutParams qualityParams = new LinearLayout.LayoutParams(WRAP,
                 Math.max(ui.dp(36), quality.getLineHeight() + ui.dp(8)));
@@ -438,7 +448,11 @@ final class PlaybackScreen {
     }
 
     void song(MusicCatalog.Song song) {
-        if (Objects.equals(displayedSong, song)) return;
+        if (song != null) {
+            roomWaitingMode = false;
+            waitingAddAction = null;
+        }
+        if (Objects.equals(displayedSong, song) && !roomWaitingMode) return;
         boolean newTrack = song != null && (displayedSong == null || displayedSong.id() != song.id());
         boolean showMini = displayedSong == null;
         displayedSong = song;
@@ -469,6 +483,47 @@ final class PlaybackScreen {
         }
     }
 
+    /** P0-05: Keeps PlaybackScreen and mini bar intact when a Together room queue drains. */
+    void showRoomWaiting(boolean canAdd, Runnable goAddSong) {
+        roomWaitingMode = true;
+        waitingAddAction = goAddSong;
+        displayedSong = null;
+        clearRhythm();
+        mini.setVisibility(View.VISIBLE);
+        miniTitle.setText("大家点的歌已播完");
+        miniArtist.setText("一起听 · 等待下一次点歌");
+        covers.cancel(miniCover);
+        miniCover.setImageResource(R.drawable.ic_music_note);
+        miniCover.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        showArtwork();
+        title.setText("大家点的歌已播完");
+        title.setContentDescription("大家点的歌已播完");
+        artist.setText("等待下一次点歌");
+        artist.setClickable(false);
+        artist.setFocusable(false);
+        artist.setTextColor(ui.color(R.color.music_on_variant));
+        artist.setPaintFlags(artist.getPaintFlags() & ~Paint.UNDERLINE_TEXT_FLAG);
+        artist.setContentDescription(null);
+        album.setText("");
+        album.setVisibility(View.GONE);
+        seek.setEnabled(false);
+        seek.setProgress(0);
+        miniProgress.setProgress(0);
+        play.setEnabled(false);
+        miniPlay.setEnabled(false);
+        next.setEnabled(false);
+        miniNext.setEnabled(false);
+        favorite.setEnabled(false);
+        if (canAdd) {
+            quality.setText("＋ 去点歌");
+            quality.setContentDescription("去点歌");
+            quality.setVisibility(View.VISIBLE);
+        } else {
+            quality.setText("");
+            quality.setVisibility(View.GONE);
+        }
+    }
+
     private void showArtwork() {
         covers.show(cover, displayedSong == null ? "" : displayedSong.cover(), R.drawable.ic_music_note, cover.getWidth());
     }
@@ -482,47 +537,69 @@ final class PlaybackScreen {
     }
 
     void controls(boolean playing, boolean canSkip, int playbackMode, boolean liked, String sound, boolean buffering, String error) {
+        controls(playing, true, canSkip, canSkip, playbackMode, liked, !roomWaitingMode, sound,
+                new LocalPlaybackGate.HeadingStatus(ui.context.getString(R.string.now_playing),
+                        buffering ? " · 正在缓冲" : ""), error);
+    }
+
+    void controls(boolean playing, boolean canPlay, boolean canPrevious, boolean canNext, int playbackMode,
+                  boolean liked, boolean canFavorite, String sound, LocalPlaybackGate.HeadingStatus heading, String error) {
         int icon = playing ? R.drawable.ic_pause : R.drawable.ic_play;
         String label = ui.context.getString(playing ? R.string.pause : R.string.play);
         miniPlay.setImageResource(icon);
         miniPlay.setContentDescription(label);
+        miniPlay.setEnabled(canPlay);
         play.setImageResource(icon);
         play.setContentDescription(label);
-        previous.setEnabled(canSkip);
-        next.setEnabled(canSkip);
-        miniNext.setEnabled(canSkip);
+        play.setEnabled(canPlay);
+        previous.setEnabled(canPrevious);
+        next.setEnabled(canNext);
+        miniNext.setEnabled(canNext);
         int[] modes = { R.drawable.ic_repeat, R.drawable.ic_repeat_one, R.drawable.ic_shuffle };
         String[] modeLabels = { "列表循环", "单曲循环", "随机播放" };
         mode.setImageResource(modes[playbackMode]);
         mode.setContentDescription(modeLabels[playbackMode]);
         favorite.setImageResource(liked ? R.drawable.ic_favorite : R.drawable.ic_favorite_outline);
         favorite.setContentDescription(liked ? "取消喜欢" : "喜欢");
-        if (!sound.contentEquals(quality.getText())) {
-            quality.setText(sound);
-            quality.setContentDescription(ui.context.getString(R.string.open_song_quality, sound));
+        favorite.setEnabled(canFavorite);
+        if (!roomWaitingMode) {
+            if (!sound.contentEquals(quality.getText())) {
+                quality.setText(sound);
+                quality.setContentDescription(ui.context.getString(R.string.open_song_quality, sound));
+            }
+            quality.setVisibility(sound.isEmpty() ? View.GONE : View.VISIBLE);
         }
-        quality.setVisibility(sound.isEmpty() ? View.GONE : View.VISIBLE);
-        updateBuffering(buffering);
+        updateHeadingStatus(heading);
         if (!error.contentEquals(playerStatus.getText())) playerStatus.setText(error);
         playerStatus.setVisibility(error.isEmpty() ? View.GONE : View.VISIBLE);
         updateControlsPadding();
     }
 
-    private void updateBuffering(boolean show) {
+    private void updateHeadingStatus(LocalPlaybackGate.HeadingStatus status) {
+        String base = status == null ? ui.context.getString(R.string.now_playing) : status.baseTitle();
+        String suffix = status == null ? "" : status.suffix();
+        boolean show = !suffix.isEmpty();
+        boolean baseChanged = !base.equals(headingBase);
+        boolean suffixChanged = show && !suffix.equals(headingSuffix);
         boolean animate = playbackHeading.isShown() && playbackHeading.isLaidOut() && ui.motionEnabled();
-        if (show == bufferingVisible && (animate || !bufferingMotion.isStarted())) return;
+
+        if (!baseChanged && !suffixChanged && show == bufferingVisible && (animate || !bufferingMotion.isStarted())) {
+            return;
+        }
         bufferingMotion.cancel();
+        headingBase = base;
+        if (show) headingSuffix = suffix;
         bufferingVisible = show;
-        if (show && bufferingProgress == 0f) {
-            SpannableString title = new SpannableString(ui.context.getText(R.string.now_playing_buffering));
-            int start = ui.context.getString(R.string.now_playing).length();
-            title.setSpan(new CharacterStyle() {
-                @Override public void updateDrawState(TextPaint paint) {
-                    paint.setAlpha(Math.round(paint.getAlpha() * bufferingProgress));
-                    paint.baselineShift += Math.round(ui.dp(4) * (1f - bufferingProgress));
-                }
-            }, start, title.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            playbackHeading.setText(title);
+
+        if (baseChanged) {
+            bufferingProgress = show ? 1f : 0f;
+            applyHeadingSpannable(base, show ? suffix : "");
+            playbackHeading.setTranslationX(0f);
+            playbackHeading.invalidate();
+            return;
+        }
+        if (show && (bufferingProgress == 0f || suffixChanged)) {
+            applyHeadingSpannable(base, suffix);
         }
         float target = show ? 1f : 0f;
         if (!animate || bufferingProgress == target) {
@@ -536,14 +613,32 @@ final class PlaybackScreen {
         bufferingMotion.start();
     }
 
+    private void applyHeadingSpannable(String base, String suffix) {
+        if (suffix.isEmpty()) {
+            playbackHeading.setText(base);
+            return;
+        }
+        SpannableString title = new SpannableString(base + suffix);
+        int start = base.length();
+        title.setSpan(new android.text.style.RelativeSizeSpan(0.8f), start, title.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        title.setSpan(new CharacterStyle() {
+            @Override public void updateDrawState(TextPaint paint) {
+                paint.setAlpha(Math.round(paint.getAlpha() * bufferingProgress));
+                paint.baselineShift += Math.round(ui.dp(4) * (1f - bufferingProgress));
+            }
+        }, start, title.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        playbackHeading.setText(title);
+    }
+
     private void drawBuffering(float progress) {
         bufferingProgress = progress;
         if (!bufferingVisible && progress == 0f) {
-            playbackHeading.setText(R.string.now_playing);
+            playbackHeading.setText(headingBase);
         }
         // Offset the centered line by half the hidden suffix to keep the main title in place.
         CharSequence title = playbackHeading.getText();
-        int start = ui.context.getString(R.string.now_playing).length();
+        int start = Math.min(headingBase.length(), title.length());
         float width = android.text.Layout.getDesiredWidth(title, start, title.length(), playbackHeading.getPaint());
         playbackHeading.setTranslationX(width * .5f * (1f - progress));
         playbackHeading.invalidate();

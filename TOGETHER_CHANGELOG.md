@@ -1,5 +1,35 @@
 # Together V1.0 候选版本变更记录
 
+## MusicCloud 2.2.5 Beta（工作区未发布：第一至三轮独立验收问题修复 + P0/P1 深度优化）
+
+- 针对第三轮独立验收报告（`logs/third29/第三轮验收报告.md`）修复 `WAITING` 等待点歌期间成员参与状态更新失效问题：
+  - 统一 `WAITING` 周期的 `playback_id` 定义：`Playback.__init__` 与 `start(None)` 均为每个等待周期分配唯一非空 24 位十六进制 `playback_id`；服务端 `report_ready` 与 `rooms.py` 统一按当前非空 `self.id` 严格校验，且在无当前曲目时仅允许 `standby`/`active`、拒绝 `ready`/`failed`，同时隔离旧曲目与旧等待周期的迟到消息。
+  - 修复 Android `TogetherWire.command` 无条件覆盖显式传入 `playback_id` 的缺陷（改为仅在缺省时从快照补齐），统一 Android `TogetherPlayer` 与 Web `RoomPlayer` 在 `WAITING` 状态使用快照 `playback_id` 上报 `standby`/`active`；补充 `WAITING` 期间断线重连重新上报 `standby` 及 Android 等待期接听/挂断电话、耳机断开/重连处理。
+  - 第三轮独立补测 `waiting.py` 4/4、双 Chrome 对照组与恢复收听组（1500 ms 延迟下双方 0.0 s 起播，差 5 ms）全部通过，第一、二轮独立补测保持全通，正式测试增至后端 50/50、Android 62/62（零跳过）。
+- 针对第二轮独立复验报告（`logs/recheck29/复验报告.md`）修复全部 5 项交叉场景问题：
+  - **暂停/等歌/预缓冲/通话期间拔耳机防外放**：`LocalPlaybackGate.onOutputDeviceLost` 在启用防外放且会话未结束时一律写入 `OUTPUT_DEVICE_LOST`，并与自动恢复资格 `wasListeningBeforeOutputLoss` 独立记录，避免房主恢复、切歌或重连触发意外外放，同时尊重用户的 `audio_pause_noisy` 与 `audio_resume_reconnect` 偏好。
+  - **恢复收听后重新参与统一预缓冲**：后端 `READY` 新增向后兼容状态 `active`（继续严格校验 `playback_id`），将“设备参与收听（`standby`/`active`）”与“当前曲目缓冲就绪（`ready`/`failed`）”解耦；Android（本地恢复、通话结束、耳机重连、暂时离开恢复、重连同步）与 Web（MediaSession 播放、解除待机、暂时离开恢复、重连）在歌曲已开播后恢复收听时主动上报 `active`，未缓冲完恢复期间不误报 `ready`。
+  - **快速确认不绕过切歌防抖**：Android `TogetherPlayer` 与 Web `together.js` 分离单曲在途锁（收到新 `playback_id` 解除）与跨歌曲 450 ms 用户点击防抖窗口（覆盖上一首、下一首与系统媒体按键，不拦截自然切歌 `ENDED`）。
+  - **音频 Duck 状态保持至 `AUDIOFOCUS_GAIN`**：`AudioInterruptionController` 引入 `FocusState`（`NONE/GRANTED/DUCKED/WAITING_DELAYED/LOST_TRANSIENT`），已持有焦点或处于 `DUCKED` 时不重复向系统请求焦点、不重置压低音量，切歌短时预缓冲等待也保留现有 Duck，直至收到 `AUDIOFOCUS_GAIN` 平滑恢复用户原音量。
+  - **重复预加载零字节不误标完成**：`PlaybackPreloadCache` 将在途去重（`activeKey`）与完成标记（`completedKey`）彻底分离，要求实际缓存字节 `> 0` 方可判定 `isPreloaded`，取消或异常中断后允许同曲重新预加载；Web 预加载同样要求 `totalBytes > 0` 才标记 `audioWarmed`。
+  - 第二轮全部独立补测通过（`FollowupProbeTest` 5/5、`resume_probe.py` 通过），第一轮独立补测保持全通（`AcceptanceProbeTest` 4/4、`rooms_probe.py`、`web_probe.mjs`），正式测试增至后端 48/48、Android 61/61（零跳过）。
+- 针对独立验收报告（`logs/check29-probes/验收报告.md`）修复全部 11 项问题：
+  - 分离 `LocalPlaybackGate` 物理设备阻止位（`OUTPUT_DEVICE_LOST`、`AUDIO_FOCUS_TRANSIENT`、`AUDIO_FOCUS_PERMANENT`）与房间生命周期阻止位，进房、退房、房间关闭、重连与切号均保留有效设备保护与通话中手动暂停状态。
+  - 后端 `report_ready` 先校验 `playback_id` 再更新 `standby_devices`/`ready_capable_devices`，杜绝旧歌延迟消息缩短新歌等待时间；`CREATE` 先完成队列配置校验再原子写入 `hub.users`/`hub.devices`/`hub.rooms`，失败零残留。
+  - Web MediaSession `play` 与 `unlock()` 统一经由 `canEmitAudioNow()` 守卫，房间暂停或开播倒计时内不再提前调用 `audio.play()`。
+  - Android `PlaybackPreloadCache` 新增 `CacheWriter.cancel()` 与可取消上游 `CancellableDataSource` 真正中止在途下载；Web 预加载拒绝忽略 `Range` 的 HTTP 200 整包响应并限制读取字节上限；Android 与 Web 的「仅 Wi-Fi」模式在网络类型未知时默认禁止预加载，且切回蜂窝时即时中止。
+  - 修复 Android 与 Web `original` 误降级为 `hires` 的缺陷，严格按真实可用音质与估算码率单级降档；拆分纯只读 `peekQualityForNextTrack`/`peekNextQuality` 避免预加载改写当前曲目手动锁与缓冲统计；Web `playSong` 接入 `options.quality` 直通自适应选档结果。
+  - 将全部独立补测纳入正式回归套件（后端 47/47、Android 56/56、Web 同步与双 Chrome 全通），升级弱网脚本为 1.0x 未缩放真实限速并分项输出时钟误差、播放器进度误差、开播延迟与首段 SHA-256 完整性。
+- 保持当前分支版本 `2.2.5`（`versionCode 41`，保留 `Beta` 标识），未新增任何 Android 敏感权限或生产第三方依赖，完整保留原有 22 项既有功能与向后兼容 V1 协议。
+- **P0-01 智能预缓冲与统一预约开播**：服务端新增向后兼容的 `supports_ready` 能力协商、`READY(ready|standby|failed)` 握手、`playback_phase` 与 `prepare` 快照；全员就绪最快 `500 ms` 齐声开播，慢端最晚 `4000 ms` 放行，兼容纯旧端（`1500 ms`）与新旧混合房间。
+- **P0-02 弱网缓冲恢复与动态校准**：Android `TogetherClock.SyncCalibrator` 与 Web `SyncController` 新增缓冲恢复保护期（750–1500 ms）、死区迟滞（100/65 ms）、800–1500 ms 缓冲感知决策、seek 冷却与去重及时钟抖动阻尼。
+- **P0-03 操作防重复与命令可靠性**：下一首/上一首防抖与按 `playback_id` 锁定、快速播放/暂停意图合并、拖动进度条防回弹、点歌/取消去重与幂等收敛。
+- **P0-04 短暂断网与无感重连**：0–2 秒静默重连保留已缓冲音频、2–10 秒展示正在重连、保留期内收敛退避上限、网络切换首帧即时重连 + 突发防抖、`playback_id` 未变不重载整首音频。
+- **P0-05 队列耗尽等待点歌**：Android 队列播完保持播放页与聊天预览不退出，展示「大家点的歌已播完 · 等待下一次点歌」及「＋ 去点歌」入口，禁用无效控制。
+- **P0-06 聊天可靠发送与重试**：新增 `client_id` 服务端幂等去重、`REJECT.request_id` 回显及本地 `SENDING/RETRYING/SENT/FAILED` 状态，失败保留原文支持重试、编辑、复制与删除。
+- **P0-07 至 P0-10 音频中断、耳机路由与系统媒体控制**：新增单焦点所有者 `AudioInterruptionController` 与纯 Java 状态机 `LocalPlaybackGate`，独立维护各项播放阻止原因与会话 epoch，通话/焦点丢失/拔出耳机仅暂停本机并上报 `standby`，防止通话结束意外扬声器外放；默认锁屏/耳机控制仅作用于本机，并在设置页提供完整开关。
+- **P1-01 至 P1-07 体验与性能增强**：Android Media3 `SimpleCache` 下一首音频前缀真实缓存复用（按账号隔离）与 Web 有界 HTTP Range 预加载；弱网单级音质自适应（`· 智能调整`）与下一首恢复；`TogetherDialog` 分区脏键刷新 + `DiffUtil`；按 `(uid, room_id)` 内存保存聊天草稿与光标；重复点歌提醒；排队位置「你点的」与可靠预计时间；窗口化网络健康指示点、连接详情弹窗与成员准备状态。
+
 ## MusicCloud 2.2.3 Beta
 
 - Android 版本升至 `2.2.3`（`versionCode 38`，保留 `Beta` 标识）。

@@ -31,6 +31,7 @@ class Member:
     until: int = 0
     admin: bool = False
     requests: deque = field(default_factory=lambda: deque(maxlen=128))
+    chat_ids: deque = field(default_factory=lambda: deque(maxlen=128))
     chat_times: deque = field(default_factory=deque)
 
 
@@ -41,6 +42,8 @@ class Room:
         self.policy = policy
         self.created = now
         self.members = {}
+        self.ready_capable_devices = set()
+        self.standby_devices = set()
         self.empty_since = None
         self.seq = 0
         self.events = deque(maxlen=policy.chat_limit)
@@ -57,20 +60,31 @@ class Room:
     def role(self, uid):
         return "owner" if uid == self.owner else "admin" if self.members[uid].admin else "member"
 
-    def event(self, now, kind, member, content=""):
-        self.events.append(dict(id=secrets.token_hex(8), at_ms=now, kind=kind,
-                                user_id=member.uid, name=member.name, text=content))
+    def event(self, now, kind, member, content="", client_id=None):
+        item = dict(id=secrets.token_hex(8), at_ms=now, kind=kind,
+                    user_id=member.uid, name=member.name, text=content)
+        if client_id:
+            item["client_id"] = client_id
+        self.events.append(item)
 
     def snapshot(self, now):
         return dict(room_id=self.id, owner_id=self.owner, created_at_ms=self.created,
                     **self.player.state(now), rights=sorted(self.rights), preset=self.preset, chat=self.chat,
                     seq=self.seq, capacity=self.policy.capacity, events=list(self.events),
                     members=[dict(user_id=m.uid, name=m.name, avatar=m.avatar, role=self.role(m.uid),
-                                  online=bool(m.devices), devices=len(m.devices))
+                                  online=bool(m.devices), devices=len(m.devices),
+                                  ready_state=self.player.member_ready_state(m, self, now))
                              for m in self.members.values()])
+
+    def forget_device(self, device):
+        self.ready_capable_devices.discard(device)
+        self.standby_devices.discard(device)
+        self.player.device_ready.pop(device, None)
 
     def remove(self, uid, now):
         old = self.members.pop(uid)
+        for device in old.devices:
+            self.forget_device(device)
         self.player.votes.discard(uid)
         self.event(now, "LEFT", old)
         if not self.members:
@@ -79,6 +93,7 @@ class Room:
         elif uid == self.owner:
             candidate = min(self.members.values(), key=lambda m: (not m.devices, not m.admin))
             self.transfer(candidate, now)
+        self.player.evaluate_prepare(self, now)
         return old
 
     def transfer(self, member, now):
@@ -111,6 +126,7 @@ class Hub:
         room, now = self.users[uid], self.clock()
         member = room.members[uid]
         member.devices.discard(device)
+        room.forget_device(device)
         if leave:
             self.emit(device, "LEFT", reason="LEAVE")
         if not member.devices:
@@ -118,6 +134,7 @@ class Hub:
                 self.remove(room, uid, now, "LEAVE")
             else:
                 member.until = now + (self.policy.owner_grace if uid == room.owner else self.policy.member_grace)
+        room.player.evaluate_prepare(room, now)
         self.publish(room, now)
 
     def remove(self, room, uid, now, reason):
@@ -130,7 +147,7 @@ class Hub:
     def sweep(self):
         now = self.clock()
         for room in tuple(self.rooms.values()):
-            changed = bool(room.members) and room.player.tick(now)
+            changed = bool(room.members) and room.player.tick(now, room=room)
             for uid, m in tuple(room.members.items()):
                 if not m.devices and now >= m.until:
                     self.remove(room, uid, now, "OFFLINE")
@@ -143,6 +160,7 @@ class Hub:
     def attach(self, device, uid, profile, msg, now, catalog):
         op = msg["type"]
         existing = self.users.get(uid)
+        supports_ready = msg.get("supports_ready") is True
         if op == "CREATE":
             require(not existing, "ALREADY_JOINED")
             require(len(self.rooms) < self.policy.room_limit, "ROOM_LIMIT")
@@ -150,19 +168,30 @@ class Hub:
             preset = text(msg.get("preset", "host"))
             require(preset in PRESETS)
             room.preset, room.rights = preset, set(PRESETS[preset])
-            room.player.configure(msg, uid, profile[0], catalog, self.policy.queue_limit, now)
+            room.player.set_preset(preset)
+            member = Member(uid, *profile)
+            room.members[uid] = member
+            member.devices.add(device)
+            if supports_ready:
+                room.ready_capable_devices.add(device)
+            room.event(now, "JOINED", member)
+            # Validate & configure queue BEFORE committing to global hub indices.
+            room.player.configure(msg, uid, profile[0], catalog, self.policy.queue_limit, now, room=room)
+            self.users[uid] = room
+            self.devices[device] = uid
             self.rooms[room.id] = room
+            self.publish(room, now)
+            return
+        room = existing if op == "RECOVER" else self.rooms.get(text(msg.get("room_id")))
+        require(room and room.members, "ROOM_GONE")
+        if op in ("RESUME_ROOM", "RECOVER"):
+            require(existing is room, "MEMBERSHIP_EXPIRED")
         else:
-            room = existing if op == "RECOVER" else self.rooms.get(text(msg.get("room_id")))
-            require(room and room.members, "ROOM_GONE")
-            if op in ("RESUME_ROOM", "RECOVER"):
-                require(existing is room, "MEMBERSHIP_EXPIRED")
-            else:
-                code = text(msg.get("invite"))
-                require(now < room.expires and hmac.compare_digest(room.invite.encode(), code.encode()),
-                        "INVALID_INVITE")
-            require(not existing or existing is room, "ALREADY_JOINED")
-            require(existing or len(room.members) < self.policy.capacity, "ROOM_FULL")
+            code = text(msg.get("invite"))
+            require(now < room.expires and hmac.compare_digest(room.invite.encode(), code.encode()),
+                    "INVALID_INVITE")
+        require(not existing or existing is room, "ALREADY_JOINED")
+        require(existing or len(room.members) < self.policy.capacity, "ROOM_FULL")
         if not existing:
             member = Member(uid, *profile)
             room.members[uid] = member
@@ -172,6 +201,14 @@ class Hub:
         member.devices.add(device)
         member.until = 0
         self.devices[device] = uid
+        if supports_ready:
+            room.ready_capable_devices.add(device)
+        else:
+            room.ready_capable_devices.discard(device)
+        room.standby_devices.discard(device)
+        # Joining during an already-running prepare updates participants without resetting deadline.
+        if room.player.start_pending and now < room.player.updated and not room.player.prepare_locked:
+            room.player.evaluate_prepare(room, now)
         self.publish(room, now)
 
     def command(self, device, uid, profile, msg, catalog=None):
@@ -185,6 +222,8 @@ class Hub:
         require(room and self.devices.get(device) == uid and room.id == msg.get("room_id"), "NOT_IN_ROOM")
         member = room.members[uid]
         if op == "GET_STATE":
+            if msg.get("supports_ready") is True:
+                room.ready_capable_devices.add(device)
             return self.emit(device, "STATE", state=room.snapshot(now))
         if op == "LEAVE":
             return self.detach(device, leave=True)
@@ -192,6 +231,17 @@ class Hub:
         if key in member.requests:
             return self.emit(device, "STATE", state=room.snapshot(now), request_id=key)
         owner = uid == room.owner
+        if op == "READY":
+            status = text(msg.get("status", "ready"), 16)
+            pid = msg.get("playback_id")
+            require(isinstance(pid, str) and len(pid) <= 64, "BAD_REQUEST")
+            if pid and pid == room.player.id and (room.player.current or status in ("standby", "active")):
+                room.ready_capable_devices.add(device)
+            changed = room.player.report_ready(device, status, pid, room, now)
+            member.requests.append(key)
+            if changed:
+                self.publish(room, now, device, key)
+            return
         if op in ("INVITE", "ROTATE_INVITE"):
             require(owner, "NO_PERMISSION")
             if op == "ROTATE_INVITE" or now >= room.expires:
@@ -224,15 +274,21 @@ class Hub:
             rights = msg.get("rights", list(PRESETS[preset]))
             require(isinstance(rights, list) and all(type(r) is str and r in PRESETS["shared"] for r in rights))
             room.preset, room.rights = preset, set(rights)
+            room.player.set_preset(preset)
             room.chat = msg.get("chat", room.chat)
         elif op in ("CHAT", "EMOJI"):
             require(room.chat, "CHAT_DISABLED")
             content = text(msg.get("text"), 12 if op == "EMOJI" else 240)
+            client_id = text(msg.get("client_id"), 80) if msg.get("client_id") is not None else key
+            if client_id in member.chat_ids:
+                member.requests.append(key)
+                return self.emit(device, "STATE", state=room.snapshot(now), request_id=key)
             while member.chat_times and now - member.chat_times[0] >= 5000:
                 member.chat_times.popleft()
             require(len(member.chat_times) < 4, "CHAT_LIMIT")
             member.chat_times.append(now)
-            room.event(now, op, member, content)
+            member.chat_ids.append(client_id)
+            room.event(now, op, member, content, client_id=client_id)
         elif op == "DELETE_MESSAGE":
             event = next((e for e in room.events if e["id"] == msg.get("id")), None)
             require(event and event["kind"] in ("CHAT", "EMOJI"), "BAD_TARGET")
@@ -243,7 +299,7 @@ class Hub:
                 require(owner or member.admin or room.preset != "radio", "NO_PERMISSION")
             rights = PRESETS["shared"] if owner or member.admin else room.rights
             online = {m.uid for m in room.members.values() if m.devices}
-            room.player.operate(msg, member, rights, catalog, self.policy.queue_limit, online, now)
+            room.player.operate(msg, member, rights, catalog, self.policy.queue_limit, online, now, owner=owner, room=room)
             if op in ("ADD", "PLAY", "PLAY_NEXT"):
                 room.event(now, "REQUEST", member, str(msg["song_id"]))
         member.requests.append(key)

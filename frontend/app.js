@@ -3973,7 +3973,7 @@ async function initPlayer(user) {
     fetch(API_BASE + "/api/together/config", { headers: authHeaders(), cache: "no-store" })
         .then(r => r.ok && r.json()).then(async config => {
             if (!config?.enabled || token !== getToken() || window.together) return;
-            const { mount } = await import("./together.js?v=220b");
+            const { mount } = await import("./together.js?v=226");
             if (token === getToken()) window.together = mount();
         }).catch(() => {});
     // 强制修正视口高度，消除 iOS Safari 地址栏导致的溢出抖动
@@ -4103,28 +4103,12 @@ async function loadLibrary() {
         const resp = await fetchPlayerData(`${API_BASE}/api/songs`, { headers: authHeaders() });
         if (!resp.ok) throw new Error(t("songListFetchFailed"));
         const songs = await resp.json();
-        // 全局多级排序：歌手 → 专辑 → 音轨号/标题
-        songs.sort((a, b) => {
-            const artistA = (a.Artists && a.Artists.length > 0) ? a.Artists[0] : t("unknown");
-            const artistB = (b.Artists && b.Artists.length > 0) ? b.Artists[0] : t("unknown");
-            const artistCmp = artistA.localeCompare(artistB, 'zh-CN', { numeric: true });
-            if (artistCmp !== 0) return artistCmp;
-
-            const albumA = a.Album || t("unknown");
-            const albumB = b.Album || t("unknown");
-            const albumCmp = albumA.localeCompare(albumB, 'zh-CN', { numeric: true });
-            if (albumCmp !== 0) return albumCmp;
-
-            const trackA = parseInt(a.TrackNumber || a.Track || 0, 10);
-            const trackB = parseInt(b.TrackNumber || b.Track || 0, 10);
-            if (trackA !== trackB && (trackA > 0 || trackB > 0)) {
-                return trackA - trackB;
-            }
-
-            const titleA = a.Title || "";
-            const titleB = b.Title || "";
-            return titleA.localeCompare(titleB, 'zh-CN', { numeric: true });
-        });
+        const names = new Intl.Collator('zh-CN', { numeric: true });
+        const artist = song => song.Artists?.[0] || '未知歌手';
+        songs.sort((a, b) => names.compare(artist(a), artist(b))
+            || names.compare(a.Album || '', b.Album || '')
+            || names.compare(a.Title || '未知歌曲', b.Title || '未知歌曲')
+            || a.SongID - b.SongID);
 
         allSongsRaw = songs;
         songMap = {};
@@ -5091,7 +5075,10 @@ async function playSong(song, options = {}) {
     const advertised = Array.isArray(audioData?.available_qualities) ? audioData.available_qualities : [];
     availableAudioQualities = Object.keys(AUDIO_QUALITY_LABELS).filter(quality => quality === 'original' || advertised.includes(quality));
     const preferred = preferredAudioQuality();
-    const quality = availableAudioQualities.includes(preferred) ? preferred : 'original';
+    const desired = typeof options.quality === 'function'
+        ? options.quality(availableAudioQualities, currentAudioInfo, preferred)
+        : (options.quality || preferred);
+    const quality = availableAudioQualities.includes(desired) ? desired : 'original';
     audioQualityLoading = false;
     if (fromNative) {
         activeAudioQuality = nativePlayback.quality;

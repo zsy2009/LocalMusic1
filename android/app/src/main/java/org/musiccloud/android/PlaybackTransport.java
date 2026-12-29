@@ -36,15 +36,25 @@ final class PlaybackTransport implements DataSource.Factory {
     private static final MediaType JSON = MediaType.get("application/json");
     private static final long MAX_ARTWORK_BYTES = 16L * 1024 * 1024;
     private static final long STREAM_READ_TIMEOUT_SECONDS = 6;
+    interface ThroughputListener {
+        void onSample(long bytes, long elapsedMs);
+    }
+
     private final BiConsumer<Uri, String> qualityListener;
+    private volatile ThroughputListener throughputListener;
     private final MusicCloudApi api;
     private volatile OkHttpClient client;
     private volatile MusicCloudApi.Account account;
     private volatile boolean closed;
 
     PlaybackTransport(MusicCloudApi api, BiConsumer<Uri, String> qualityListener) {
+        this(api, qualityListener, null);
+    }
+
+    PlaybackTransport(MusicCloudApi api, BiConsumer<Uri, String> qualityListener, ThroughputListener throughputListener) {
         this.api = api;
         this.qualityListener = qualityListener;
+        this.throughputListener = throughputListener;
         client = new OkHttpClient.Builder()
                 .connectTimeout(12, TimeUnit.SECONDS).readTimeout(50, TimeUnit.SECONDS)
                 .followRedirects(false).followSslRedirects(false)
@@ -164,6 +174,9 @@ final class PlaybackTransport implements DataSource.Factory {
             private OkHttpDataSource delegate;
             private DataSpec openedSpec;
             private OkHttpClient openedClient;
+            private boolean isStream;
+            private long sampleBytes;
+            private long sampleStartNs;
 
             @Override public void addTransferListener(TransferListener listener) {
                 listeners.add(listener);
@@ -174,10 +187,13 @@ final class PlaybackTransport implements DataSource.Factory {
                 if (!MusicCloudEndpoint.matches(spec.uri)) throw new IOException("Unsupported playback address");
                 openedSpec = spec;
                 openedClient = client;
+                isStream = spec.uri.getPath() != null && spec.uri.getPath().startsWith("/api/stream/");
+                sampleBytes = 0L;
+                sampleStartNs = System.nanoTime();
                 delegate = new OkHttpDataSource.Factory(openedClient).setUserAgent("MusicCloudAndroidNative/1").createDataSource();
                 for (TransferListener listener : listeners) delegate.addTransferListener(listener);
                 long length = delegate.open(spec);
-                if (spec.uri.getPath() != null && spec.uri.getPath().startsWith("/api/stream/")) {
+                if (isStream) {
                     for (Map.Entry<String, List<String>> header : delegate.getResponseHeaders().entrySet()) {
                         if ("X-MusicCloud-Quality".equalsIgnoreCase(header.getKey()) && !header.getValue().isEmpty()) {
                             qualityListener.accept(spec.uri, header.getValue().get(0));
@@ -194,7 +210,18 @@ final class PlaybackTransport implements DataSource.Factory {
                     throw new HttpDataSourceException("Playback network changed", openedSpec,
                             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, HttpDataSourceException.TYPE_READ);
                 }
-                return delegate.read(buffer, offset, length);
+                int read = delegate.read(buffer, offset, length);
+                if (isStream && read > 0) {
+                    sampleBytes += read;
+                    long elapsedNs = System.nanoTime() - sampleStartNs;
+                    if (sampleBytes >= 32_768L && elapsedNs >= 50_000_000L) {
+                        ThroughputListener listener = throughputListener;
+                        if (listener != null) listener.onSample(sampleBytes, Math.max(1L, elapsedNs / 1_000_000L));
+                        sampleBytes = 0L;
+                        sampleStartNs = System.nanoTime();
+                    }
+                }
+                return read;
             }
 
             @Override public Uri getUri() { return openedSpec == null ? null : openedSpec.uri; }
@@ -205,11 +232,20 @@ final class PlaybackTransport implements DataSource.Factory {
 
             @Override public void close() {
                 try {
+                    if (isStream && sampleBytes >= 8_192L) {
+                        long elapsedNs = System.nanoTime() - sampleStartNs;
+                        ThroughputListener listener = throughputListener;
+                        if (listener != null && elapsedNs >= 10_000_000L) {
+                            listener.onSample(sampleBytes, Math.max(1L, elapsedNs / 1_000_000L));
+                        }
+                    }
                     if (delegate != null) delegate.close();
                 } finally {
                     delegate = null;
                     openedSpec = null;
                     openedClient = null;
+                    isStream = false;
+                    sampleBytes = 0L;
                 }
             }
         };

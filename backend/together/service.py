@@ -158,7 +158,8 @@ class Together:
 
         with self.connections.register(user_id, socket) as connection:
             await send(socket, "AUTH_SUCCESS", user_id=user_id, connection_id=connection.id,
-                       heartbeat_timeout_ms=int(self.limits.heartbeat_timeout * 1000))
+                       heartbeat_timeout_ms=int(self.limits.heartbeat_timeout * 1000),
+                       protocol_version=1, capabilities=["ready", "chat_ack"])
             output = asyncio.Queue(maxsize=24)
             self.outputs[connection.id] = output
             writer = asyncio.create_task(self._write(socket, output))
@@ -285,7 +286,9 @@ class Together:
                     self.hub.command(device, user_id, profile, message, catalog)
                     self._schedule()
                 except Denied as exc:
-                    self._emit(device, "REJECT", code=str(exc))
+                    req_id = message.get("request_id")
+                    extra = {"request_id": req_id.strip()} if isinstance(req_id, str) and 0 < len(req_id.strip()) <= 80 else {}
+                    self._emit(device, "REJECT", code=str(exc), **extra)
                     if str(exc) == "STALE" and device in self.hub.devices:
                         room = self.hub.users[user_id]
                         self._emit(device, "STATE", state=room.snapshot(self.hub.clock()))

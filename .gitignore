@@ -39,3 +39,5 @@ start_backend_*.bat
 /android/local.properties
 /android/app/build/
 /backend/data/android/
+/LRC/*
+!/LRC/README.md

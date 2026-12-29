@@ -77,12 +77,13 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
     private final Map<Long, MusicCatalog.Song> byId = new HashMap<>();
     private TogetherDialog roomDialog;
     private boolean togetherEnabled;
+    private long activeDuplicatePromptSongId;
     private TogetherPlayer room() {
         TogetherPlayer p = PlaybackService.together();
         return p != null && p.active() ? p : null;
     }
     private TogetherPlayer observedRoom;
-    private final Runnable refreshPreview = this::updatePreview;
+    private final Runnable refreshPreview = this::updateControls;
 
     private void observeRoom(TogetherPlayer next) {
         if (observedRoom == next) return;
@@ -96,13 +97,18 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         if (playback == null) return;
         TogetherPlayer p = room();
         if (p != null && account != null && p.uid == account.userId) {
-            JSONObject next = p.state.optJSONObject("next");
-            JSONObject currentEntry = p.state.optJSONObject("current");
-            boolean repeat = next != null && currentEntry != null
-                    && next.optString("entry_id").equals(currentEntry.optString("entry_id"));
-            long id = next == null ? 0 : next.optLong("song_id");
-            MusicCatalog.Song song = byId.get(id);
-            String title = next == null ? "暂无歌曲" : song == null ? "歌曲 #" + id : previewTitle(song);
+            boolean waiting = p.isWaitingForTrack();
+            String title = null;
+            boolean repeat = false;
+            if (!waiting) {
+                JSONObject next = p.state.optJSONObject("next");
+                JSONObject currentEntry = p.state.optJSONObject("current");
+                repeat = next != null && currentEntry != null
+                        && next.optString("entry_id").equals(currentEntry.optString("entry_id"));
+                long id = next == null ? 0 : next.optLong("song_id");
+                MusicCatalog.Song song = byId.get(id);
+                title = next == null ? "暂无歌曲" : song == null ? "歌曲 #" + id : previewTitle(song);
+            }
             boolean chat = p.messagesVisible();
             String latest = p.inbox.latest;
             if (latest.isEmpty() && !p.state.optBoolean("chat", true)) latest = "房主已关闭聊天";
@@ -118,7 +124,8 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
 
     @Override public void openRoomChat() { if (room() != null) together(true); }
     private void together() { together(false); }
-    private void together(boolean chat) {
+    private void together(boolean chat) { together(chat, null); }
+    void together(boolean chat, String focusEntryId) {
         TogetherPlayer p = PlaybackService.together();
         if (p == null || !libraryLoaded || account == null) { player.connect(); notify("请等待曲库和播放器就绪"); return; }
         p.bind(api, account, byId);
@@ -127,6 +134,65 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         roomDialog = new TogetherDialog(this, p, byId);
         roomDialog.show();
         if (chat) roomDialog.selectSection(2);
+        else if (focusEntryId != null && !focusEntryId.isEmpty()) roomDialog.focusQueueEntry(focusEntryId);
+    }
+
+    void requestTogetherSong(TogetherPlayer p, MusicCatalog.Song song, String op) {
+        if (p == null || !p.active() || song == null) return;
+        TogetherQueueEstimator.DuplicateMatch match = TogetherQueueEstimator.findDuplicate(p.state, song.id());
+        if ("PLAY".equals(op)) {
+            if (match == null) {
+                p.command("PLAY", "song_id", song.id());
+                return;
+            }
+            if (match.isCurrent()) {
+                notify("这首歌正在播放");
+                return;
+            }
+            if (match.totalPendingMatches() == 1) {
+                p.command("SELECT", "entry_id", match.entryId());
+                return;
+            }
+            // Multiple independent pending entries for the same song_id: never merge other users' requests silently.
+            ui.dialog("队列中有 " + match.totalPendingMatches() + " 条相同歌曲点播")
+                    .setMessage(song.title() + "\n" + song.artists()
+                            + "\n\n可优先移动最前的条目立即播放（保留其余点播），或新增一条独立点播。")
+                    .setPositiveButton("移动已有条目", (d, w) -> {
+                        TogetherQueueEstimator.DuplicateMatch fresh = TogetherQueueEstimator.findDuplicate(p.state, song.id());
+                        if (fresh != null && !fresh.isCurrent()) p.command("SELECT", "entry_id", fresh.entryId());
+                        else p.command("PLAY", "song_id", song.id());
+                    })
+                    .setNeutralButton("新增并插播", (d, w) -> p.command("PLAY", "song_id", song.id()))
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show();
+            return;
+        }
+        if (match == null) {
+            p.command(op, "song_id", song.id());
+            return;
+        }
+        if (activeDuplicatePromptSongId == song.id()) return;
+        activeDuplicatePromptSongId = song.id();
+        if (match.isCurrent()) {
+            ui.dialog("这首歌正在播放")
+                    .setMessage("这首歌正在播放，是否排到队尾再听一次？\n\n" + song.title() + "\n" + song.artists())
+                    .setPositiveButton("再听一次", (d, w) -> p.command(op, "song_id", song.id()))
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setOnDismissListener(d -> { if (activeDuplicatePromptSongId == song.id()) activeDuplicatePromptSongId = 0L; })
+                    .show();
+            return;
+        }
+        String ahead = match.aheadCount() == 0 ? "下一首即将播放" : "前面还有 " + match.aheadCount() + " 首";
+        ui.dialog("这首歌已经在队列中")
+                .setMessage(song.title() + "\n" + song.artists() + "\n\n由 " + match.requester() + " 点播\n" + ahead)
+                .setPositiveButton("仍然点歌", (d, w) -> p.command(op, "song_id", song.id()))
+                .setNeutralButton("查看队列", (d, w) -> {
+                    TogetherQueueEstimator.DuplicateMatch fresh = TogetherQueueEstimator.findDuplicate(p.state, song.id());
+                    together(false, fresh != null ? fresh.entryId() : match.entryId());
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .setOnDismissListener(d -> { if (activeDuplicatePromptSongId == song.id()) activeDuplicatePromptSongId = 0L; })
+                .show();
     }
     private final Map<Long, MusicCatalog.Song> liked = new LinkedHashMap<>();
     private final Set<Long> changingLikes = new HashSet<>();
@@ -1069,9 +1135,9 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         action(menu, "选择歌曲", () -> select(row));
         TogetherPlayer p = room();
         if (p != null) {
-            if (p.can("add")) action(menu, "一起听 · 点歌（排到队尾）", () -> p.command("ADD", "song_id", song.id()));
-            if (p.can("manage")) action(menu, "一起听 · 下一首插播", () -> p.command("PLAY_NEXT", "song_id", song.id()));
-            if (p.can("skip")) action(menu, "一起听 · 立即播放", () -> p.command("PLAY", "song_id", song.id()));
+            if (p.can("add")) action(menu, "一起听 · 点歌（排到队尾）", () -> requestTogetherSong(p, song, "ADD"));
+            if (p.can("manage")) action(menu, "一起听 · 下一首插播", () -> requestTogetherSong(p, song, "PLAY_NEXT"));
+            if (p.can("skip")) action(menu, "一起听 · 立即插播", () -> requestTogetherSong(p, song, "PLAY"));
         }
         action(menu, "下载歌曲", () -> downloads.single(song, preferredQuality()));
         action(menu, liked.containsKey(song.id()) ? "取消喜欢" : "喜欢", () -> toggleFavorite(song));
@@ -1101,7 +1167,11 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
     private void playSelection(List<MusicCatalog.Song> queue, long id, boolean play, PlaybackSource source) {
         TogetherPlayer p = room();
         if (p != null) {
-            if (play) p.command(p.can("skip") ? "PLAY" : "ADD","song_id",id);
+            if (play) {
+                MusicCatalog.Song song = byId.get(id);
+                if (song != null) requestTogetherSong(p, song, p.can("skip") ? "PLAY" : "ADD");
+                else p.command(p.can("skip") ? "PLAY" : "ADD", "song_id", id);
+            }
             return;
         }
         int index = 0;
@@ -1209,8 +1279,17 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         MusicCatalog.Song song = item == null ? null : selectedSong(item);
         long previous = current == null ? 0 : current.id();
         current = song;
-        if (song == null) open(false);
-        playback.song(song);
+        TogetherPlayer p = room();
+        if (song == null) {
+            if (p != null) {
+                playback.showRoomWaiting(p.can("add"), () -> open(false));
+            } else {
+                open(false);
+                playback.song(null);
+            }
+        } else {
+            playback.song(song);
+        }
         long id = song == null ? 0 : song.id();
         if (id != previous) {
             resetAudioQuality();
@@ -1225,7 +1304,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
                     profile.optLong("UserID"), song, item))) library.reveal(id);
             renderLibrary(false);
         }
-        if (song != null && (playerOpen || restorePlayerOpen)) {
+        if ((song != null || p != null) && (playerOpen || restorePlayerOpen)) {
             restorePlayerOpen = false;
             open(true);
         }
@@ -1290,7 +1369,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
 
     @Override public void open(boolean open) {
         if (home == null) return;
-        if (open && current == null) return;
+        if (open && current == null && room() == null) return;
         boolean changed = playerOpen != open || (open && playback.view.getVisibility() != View.VISIBLE);
         playerOpen = open;
         home.setVisibility(open ? View.GONE : View.VISIBLE);
@@ -1378,11 +1457,52 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         MediaController controller = player.controller();
         if (controller == null) return;
         String quality = player.quality();
+        boolean autoAdjusted = player.qualityAutoAdjusted();
         var failure = controller.getPlayerError();
+        TogetherPlayer together = room();
+        if (together != null && together.isWaitingForTrack()) {
+            playback.showRoomWaiting(together.can("add"), () -> open(false));
+            playback.time(0, 0, false);
+            playback.controls(false, false, together.canSkipPrevious() && !together.isSkipPending(), false,
+                    playerMode, false, false, "", together.currentHeadingStatus(), "");
+            return;
+        }
+        String soundLabel = quality.isEmpty() ? ""
+                : autoAdjusted ? shortQualityTier(quality) + " · 智能调整" : qualityInfo.label(quality);
+        if (together != null) {
+            boolean scheduled = together.scheduled();
+            boolean skipPending = together.isSkipPending();
+            boolean showPlaying = (scheduled || controller.getPlayWhenReady()) && failure == null
+                    && controller.getPlaybackState() != Player.STATE_ENDED
+                    && !together.gate.hasLocalInterruptionOrPause();
+            boolean canNext = together.can("skip") && !skipPending;
+            boolean canPrev = together.canSkipPrevious() && !skipPending;
+            playback.controls(showPlaying, true, canPrev, canNext, playerMode,
+                    current != null && liked.containsKey(current.id()), current != null,
+                    soundLabel, together.currentHeadingStatus(),
+                    failure == null ? "" : playbackError(failure));
+            return;
+        }
         boolean buffering = failure == null && controller.getPlaybackState() == Player.STATE_BUFFERING;
+        LocalPlaybackGate personalGate = PlaybackService.playbackGate();
+        LocalPlaybackGate.HeadingStatus heading = personalGate != null && personalGate.hasLocalInterruptionOrPause()
+                && !controller.getPlayWhenReady()
+                ? personalGate.headingStatus(false, false, false, false, buffering, false, false)
+                : new LocalPlaybackGate.HeadingStatus(getString(R.string.now_playing), buffering ? " · 正在缓冲" : "");
         playback.controls(controller.getPlayWhenReady() && failure == null && controller.getPlaybackState() != Player.STATE_ENDED,
-                room() != null || controller.getMediaItemCount() > 1, playerMode, current != null && liked.containsKey(current.id()),
-                quality.isEmpty() ? "" : qualityInfo.label(quality), buffering, failure == null ? "" : playbackError(failure));
+                true, controller.getMediaItemCount() > 1, controller.getMediaItemCount() > 1, playerMode,
+                current != null && liked.containsKey(current.id()), current != null,
+                soundLabel, heading, failure == null ? "" : playbackError(failure));
+    }
+
+    private static String shortQualityTier(String key) {
+        return switch (key) {
+            case "hires" -> "Hi-Res";
+            case "lossless" -> "无损";
+            case "high" -> "高品质";
+            case "standard" -> "标准";
+            default -> "原声";
+        };
     }
 
     private static String playbackError(androidx.media3.common.PlaybackException failure) {
@@ -1395,10 +1515,16 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
 
     private void updateProgress() {
         MediaController controller = player.controller();
-        if (playback != null && controller != null && current != null) {
-            long duration = NativePlayer.duration(controller);
-            playback.time(controller.getCurrentPosition(), duration == 0 ? current.durationMs() : duration,
-                    controller.isCurrentMediaItemSeekable());
+        TogetherPlayer p = room();
+        if (playback != null && controller != null) {
+            if (p != null && p.isWaitingForTrack()) {
+                playback.time(0, 0, false);
+            } else if (current != null) {
+                long duration = NativePlayer.duration(controller);
+                long pos = p != null ? p.pendingSeekOrPosition() : controller.getCurrentPosition();
+                boolean seekable = p != null ? p.can("seek") : controller.isCurrentMediaItemSeekable();
+                playback.time(pos, duration == 0 ? current.durationMs() : duration, seekable);
+            }
         }
         if (shown) main.postDelayed(progress, playerOpen ? 200 : 300);
     }
@@ -1439,13 +1565,15 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
 
     @Override public void toggle() {
         TogetherPlayer p = room();
-        if (p == null) player.toggle(); else p.setPlayWhenReady(!p.getPlayWhenReady());
+        if (p == null) player.toggle(); else p.appTogglePlayPause();
     }
     @Override public void skip(boolean next) {
-        if (room() != null) room().command(next ? "NEXT" : "PREVIOUS"); else player.skip(next);
+        TogetherPlayer p = room();
+        if (p != null) p.appSkip(next); else player.skip(next);
     }
     @Override public void seek(long position) {
-        if (room() != null) room().seekTo(position); else player.seek(position);
+        TogetherPlayer p = room();
+        if (p != null) p.appSeek(position); else player.seek(position);
     }
 
     @Override public void mode() {
@@ -1473,10 +1601,21 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
     }
 
     @Override public void menu(View anchor) {
-        if (current == null) return;
+        TogetherPlayer p = room();
+        if (current == null) {
+            if (p == null) return;
+            NativeViews.Popup menu = ui.popup(anchor);
+            action(menu, "一起听", this::together);
+            if (p.can("add")) action(menu, "去点歌", () -> open(false));
+            action(menu, "退出一起听", () -> ui.dialog("退出并恢复个人播放？")
+                    .setPositiveButton("确认", (d, i) -> p.leave())
+                    .setNegativeButton(android.R.string.cancel, null).show());
+            menu.show();
+            return;
+        }
         MusicCatalog.Song song = current;
         NativeViews.Popup menu = ui.popup(anchor);
-        if (togetherEnabled || room() != null) action(menu, "一起听", this::together);
+        if (togetherEnabled || p != null) action(menu, "一起听", this::together);
         if (playback.lyricsVisible()) {
             int sequence = lyricRequest;
             menu.add("复制歌词", !playback.lyricsText().isEmpty(), () -> {

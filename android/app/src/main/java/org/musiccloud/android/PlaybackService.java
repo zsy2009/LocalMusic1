@@ -3,10 +3,16 @@ package org.musiccloud.android;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.media.AudioManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 
 import androidx.annotation.MainThread;
 import androidx.annotation.OptIn;
@@ -43,6 +49,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -55,17 +63,27 @@ public final class PlaybackService extends MediaSessionService {
     static final String SPECTRUM_LEVELS = "levels";
     static final String MEDIA_ID = "mediaId";
     static final String QUALITY = "quality";
+    static final String QUALITY_AUTO_ADJUSTED = "qualityAutoAdjusted";
     private static final List<String> QUALITIES = Arrays.asList("original", "hires", "lossless", "high", "standard");
     // The activity and this service share the same process and main looper.
     private static WeakReference<PlaybackService> running = new WeakReference<>(null);
+
+    private record SongQualityMeta(List<String> available, long sourceBitrateBps) { }
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService reporter = Executors.newSingleThreadExecutor();
     private final PlaybackSpectrum spectrum = new PlaybackSpectrum();
     private final Map<Uri, String> observedQualities = new HashMap<>();
+    private final Map<String, SongQualityMeta> songQualityCache = new ConcurrentHashMap<>();
+    private final Set<String> loadingSongQuality = ConcurrentHashMap.newKeySet();
     private final Runnable accountChanged = () -> main.post(this::syncAccount);
+    final LocalPlaybackGate gate = new LocalPlaybackGate();
+    final AdaptiveQualityController adaptiveQuality = new AdaptiveQualityController();
+    private SharedPreferences prefs;
     private MusicCloudApi api;
     private PlaybackTransport transport;
+    private PlaybackPreloadCache preloadCache;
+    private AudioInterruptionController audioController;
     private PlaybackArtwork artwork;
     private NetworkChanges networkChanges;
     private ExoPlayer player;
@@ -75,11 +93,23 @@ public final class PlaybackService extends MediaSessionService {
         PlaybackService service = running.get();
         return service == null || service.session == null ? null : service.together;
     }
+
+    @MainThread static LocalPlaybackGate playbackGate() {
+        PlaybackService service = running.get();
+        return service == null || service.session == null ? null : service.gate;
+    }
+
     private MediaSession session;
     private MusicCloudApi.Account account;
     private String lastPlayed = "";
     private boolean reportedStats;
     private int recoveryAttempts;
+    private float userVolume = 1f;
+    private float duckScale = 1f;
+    private boolean personalWantsPlay;
+    private long bufferingStartedAtMs = -1L;
+    private long initialLoadStartedAtMs = -1L;
+    private boolean trackEverReady;
     private final Runnable resumeStream = () -> {
         if (player.getPlayWhenReady() && canRetry(player.getPlayerError())) player.prepare();
     };
@@ -90,16 +120,32 @@ public final class PlaybackService extends MediaSessionService {
             report(item.mediaId, true);
         }
     };
+    private final Runnable qualityAndPreloadTick = new Runnable() {
+        @Override public void run() {
+            if (session == null) return;
+            evaluateAdaptiveAndPersonalPreload();
+            main.postDelayed(this, 2_000L);
+        }
+    };
 
     @Override public void onCreate() {
         super.onCreate();
+        prefs = getSharedPreferences("native_preferences", MODE_PRIVATE);
         api = MusicCloudApi.get(this);
         transport = new PlaybackTransport(api, (uri, quality) -> main.post(() -> {
             if (session != null && account != null && QUALITIES.contains(quality)) {
                 observedQualities.put(uri, quality);
+                String requested = uri.getQueryParameter("quality");
+                if (requested != null && !"original".equals(requested) && "original".equals(quality)) {
+                    String sid = songIdFromStreamUri(uri);
+                    if (!sid.isEmpty()) markQualityUnavailable(sid, requested);
+                }
                 updateQuality();
             }
+        }), (bytes, elapsedMs) -> main.post(() -> {
+            if (session != null) adaptiveQuality.recordTransferSample(bytes, elapsedMs);
         }));
+        preloadCache = new PlaybackPreloadCache(this, transport);
         artwork = new PlaybackArtwork(getCacheDir(), transport);
         DefaultRenderersFactory renderers = new DefaultRenderersFactory(this) {
             @Override protected AudioSink buildAudioSink(Context context, boolean floatOutput, boolean trackParams) {
@@ -110,8 +156,10 @@ public final class PlaybackService extends MediaSessionService {
                         .build();
             }
         };
+        // AudioFocus & noisy routing are owned exclusively by AudioInterruptionController to prevent
+        // conflicts between Media3's internal focus manager and LocalPlaybackGate.
         player = new ExoPlayer.Builder(this, renderers)
-                .setMediaSourceFactory(new DefaultMediaSourceFactory(transport)
+                .setMediaSourceFactory(new DefaultMediaSourceFactory(preloadCache.mediaDataSourceFactory())
                         .setLoadErrorHandlingPolicy(new DefaultLoadErrorHandlingPolicy(6) {
                             @Override public long getRetryDelayMsFor(LoadErrorInfo failure) {
                                 int status = httpStatus(failure.exception);
@@ -124,16 +172,121 @@ public final class PlaybackService extends MediaSessionService {
                             }
                         }))
                 .setLoadControl(new DefaultLoadControl.Builder()
-                        .setBufferDurationsMs(25_000, 60_000, 1_200, 3_500)
+                        .setBufferDurationsMs(25_000, 60_000, 1_500, 3_500)
                         .setPrioritizeTimeOverSizeThresholds(true).build())
                 .setAudioAttributes(new AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
-                        .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
-                .setHandleAudioBecomingNoisy(true)
+                        .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), false)
+                .setHandleAudioBecomingNoisy(false)
                 .setWakeMode(C.WAKE_MODE_LOCAL)
                 .build();
+
+        audioController = new AudioInterruptionController(this, main, new AudioInterruptionController.Callback() {
+            @Override public void onFocusLossTransient(boolean viaExternalSink) {
+                if (session == null) return;
+                boolean wasActive = together.active()
+                        ? (together.isActivelyListeningOrScheduled()
+                                || (together.isWaitingForTrack() && !gate.hasLocalInterruptionOrPause()))
+                        : (personalWantsPlay || player.getPlayWhenReady());
+                gate.onTransientFocusLoss(wasActive, viaExternalSink);
+                player.setPlayWhenReady(false);
+                if (together.active()) together.onLocalGateChanged();
+            }
+
+            @Override public void onFocusLossPermanent() {
+                if (session == null) return;
+                gate.onPermanentFocusLoss();
+                personalWantsPlay = false;
+                player.setPlayWhenReady(false);
+                if (together.active()) together.onLocalGateChanged();
+            }
+
+            @Override public void onFocusGain(boolean hasExternalSinkNow) {
+                if (session == null) return;
+                boolean autoResume = prefs.getBoolean("audio_resume_interruption", true);
+                boolean pauseNoisy = prefs.getBoolean("audio_pause_noisy", true);
+                boolean mayResume = gate.onAudioFocusGain(autoResume, pauseNoisy, hasExternalSinkNow,
+                        SystemClock.elapsedRealtime());
+                if (together.active()) {
+                    together.onLocalGateChanged(mayResume);
+                } else if (mayResume && personalWantsPlay && player.getCurrentMediaItem() != null) {
+                    emitAudioIfPermitted(true, false);
+                }
+            }
+
+            @Override public void onDuckScaleChanged(float scale) {
+                duckScale = scale;
+                applyEffectiveVolume();
+            }
+
+            @Override public void onExternalSinkLost() {
+                if (session == null) return;
+                boolean pauseNoisy = prefs.getBoolean("audio_pause_noisy", true);
+                boolean wasActive = together.active()
+                        ? (together.isActivelyListeningOrScheduled()
+                                || (together.isWaitingForTrack() && !gate.hasLocalInterruptionOrPause()))
+                        : (personalWantsPlay || player.getPlayWhenReady());
+                gate.onOutputDeviceLost(pauseNoisy, wasActive, SystemClock.elapsedRealtime());
+                if (gate.hasBlocker(LocalPlaybackGate.Blocker.OUTPUT_DEVICE_LOST)) {
+                    player.setPlayWhenReady(false);
+                    if (!gate.hasBlocker(LocalPlaybackGate.Blocker.AUDIO_FOCUS_TRANSIENT) && audioController != null) {
+                        audioController.abandonFocus();
+                    }
+                    if (together.active()) together.onLocalGateChanged();
+                }
+            }
+
+            @Override public void onExternalSinkReconnected() {
+                if (session == null) return;
+                boolean autoResumeReconnect = prefs.getBoolean("audio_resume_reconnect", false);
+                boolean inCall = audioController.isInCallOrCommunicationMode();
+                boolean mayResume = gate.onOutputDeviceReconnected(autoResumeReconnect,
+                        SystemClock.elapsedRealtime(), inCall);
+                if (mayResume) {
+                    if (together.active()) {
+                        together.onLocalGateChanged(true);
+                    } else if (personalWantsPlay && player.getCurrentMediaItem() != null) {
+                        emitAudioIfPermitted(true, false);
+                    }
+                }
+            }
+        });
+
         Intent openApp = new Intent(this, MainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        together = new TogetherPlayer(this, player);
+        together = new TogetherPlayer(this, player, gate, preloadCache, adaptiveQuality, new TogetherPlayer.ServiceHost() {
+            @Override public boolean requestEmitAudio(boolean wantPlay) {
+                return emitAudioIfPermitted(wantPlay, true);
+            }
+            @Override public void applyVolume(float volume) {
+                userVolume = Math.max(0f, Math.min(1f, volume));
+                applyEffectiveVolume();
+            }
+            @Override public float userVolume() { return userVolume; }
+            @Override public boolean isMeteredNetwork() { return PlaybackService.this.isMeteredNetwork(); }
+            @Override public boolean isConfirmedUnmeteredWifi() { return PlaybackService.this.isConfirmedUnmeteredWifi(); }
+            @Override public boolean hasExternalSink() { return audioController != null && audioController.hasExternalMediaSink(); }
+            @Override public List<String> availableQualities(String songId) { return PlaybackService.this.availableQualitiesFor(songId); }
+            @Override public long sourceBitrateBps(String songId) { return PlaybackService.this.sourceBitrateFor(songId); }
+            @Override public void ensureSongQualityLoaded(String songId) { PlaybackService.this.ensureSongQualityLoaded(songId); }
+            @Override public void switchQualityPreservingState(String quality, long targetPositionMs, boolean autoAdjusted) {
+                PlaybackService.this.switchQualityPreservingState(quality, targetPositionMs, autoAdjusted);
+            }
+            @Override public void onPersonalPlayWhenReady(boolean play) {
+                personalWantsPlay = play;
+                if (play) {
+                    gate.onExplicitUserResume();
+                    emitAudioIfPermitted(true, false);
+                } else {
+                    if (gate.hasDeviceInterruption()) gate.onUserLocalPause();
+                    else gate.clearAutoResumeFlags();
+                    emitAudioIfPermitted(false, false);
+                }
+            }
+            @Override public void restorePersonalFromTogether(boolean wantPlay) {
+                personalWantsPlay = wantPlay;
+                emitAudioIfPermitted(wantPlay, false);
+            }
+        });
         session = new MediaSession.Builder(this, together)
                 .setCallback(new Controls())
                 .setSessionActivity(PendingIntent.getActivity(this, 0, openApp,
@@ -147,6 +300,36 @@ public final class PlaybackService extends MediaSessionService {
         player.addListener(new Player.Listener() {
             @Override public void onEvents(Player state, Player.Events events) {
                 if (session == null) return;
+                long now = SystemClock.elapsedRealtime();
+                if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) {
+                    reportedStats = false;
+                    trackEverReady = false;
+                    initialLoadStartedAtMs = now;
+                    bufferingStartedAtMs = -1L;
+                    MediaItem transitioned = state.getCurrentMediaItem();
+                    if (transitioned != null) ensureSongQualityLoaded(transitioned.mediaId);
+                }
+                if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED)) {
+                    int pb = state.getPlaybackState();
+                    if (pb == Player.STATE_BUFFERING) {
+                        if (bufferingStartedAtMs < 0) bufferingStartedAtMs = now;
+                        if (trackEverReady) adaptiveQuality.onRebufferStart(now);
+                        // Pause background next-track preload whenever current track is buffering.
+                        preloadCache.cancelPreload();
+                    } else if (pb == Player.STATE_READY) {
+                        boolean wasRebuffering = trackEverReady && bufferingStartedAtMs >= 0;
+                        trackEverReady = true;
+                        bufferingStartedAtMs = -1L;
+                        initialLoadStartedAtMs = -1L;
+                        if (wasRebuffering) {
+                            adaptiveQuality.onRebufferEnd(now);
+                            if (together.active()) together.onRebufferRecovered(now);
+                        }
+                    } else if (pb == Player.STATE_IDLE || pb == Player.STATE_ENDED) {
+                        bufferingStartedAtMs = -1L;
+                        adaptiveQuality.onRebufferEnd(now);
+                    }
+                }
                 if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_TIMELINE_CHANGED,
                         Player.EVENT_REPEAT_MODE_CHANGED, Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED,
                         Player.EVENT_PLAYBACK_STATE_CHANGED)) {
@@ -159,12 +342,11 @@ public final class PlaybackService extends MediaSessionService {
                     main.removeCallbacks(resumeStream);
                     recoveryAttempts = 0;
                 }
-                if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) reportedStats = false;
                 main.removeCallbacks(recordStats);
                 if (together.active()) return;
                 MediaItem item = state.getCurrentMediaItem();
                 if (item != null && events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) {
-                    PlaybackSource.remember(getSharedPreferences("native_preferences", MODE_PRIVATE), item);
+                    PlaybackSource.remember(prefs, item);
                 }
                 if (item == null || !state.isPlaying()) return;
                 recoveryAttempts = 0;
@@ -180,7 +362,7 @@ public final class PlaybackService extends MediaSessionService {
                 MediaItem item = player.getCurrentMediaItem();
                 if (item == null || item.localConfiguration == null) return;
                 if (httpStatus(error) == 503 && !"original".equals(requestedQuality(item))) {
-                    changeQuality("original");
+                    changeQuality("original", false);
                 } else if (player.getPlayWhenReady() && canRetry(error)) {
                     main.removeCallbacks(resumeStream);
                     main.postDelayed(resumeStream, PlaybackTransport.retryDelay(recoveryAttempts));
@@ -190,13 +372,180 @@ public final class PlaybackService extends MediaSessionService {
         });
         networkChanges = new NetworkChanges(this, main, () -> {
             transport.networkChanged();
+            String preloadMode = prefs.getString("preload_next_mode", PlaybackPreloadCache.MODE_SMART);
+            if (!PlaybackPreloadCache.shouldAllowPreload(preloadMode, isMeteredNetwork(), isConfirmedUnmeteredWifi())) {
+                preloadCache.cancelPreload();
+            }
             if (together.wire != null) together.wire.networkChanged();
             artwork.networkAvailable();
             if (!player.getPlayWhenReady() || !canRetry(player.getPlayerError())) return;
             main.removeCallbacks(resumeStream);
             player.prepare();
         });
+        main.postDelayed(qualityAndPreloadTick, 2_000L);
         running = new WeakReference<>(this);
+    }
+
+    private void applyEffectiveVolume() {
+        if (player != null) player.setVolume(userVolume * duckScale);
+    }
+
+    private boolean emitAudioIfPermitted(boolean wantPlay, boolean fromTogether) {
+        if (session == null || player == null) return false;
+        if (!wantPlay) {
+            if (player.getPlayWhenReady()) player.setPlayWhenReady(false);
+            // Keep held focus (including any active DUCKED state) during brief inter-track sync wait
+            // so switching tracks never prematurely un-ducks over navigation/system prompts.
+            boolean prebufferSyncHold = fromTogether && together != null && together.active()
+                    && gate.hasBlocker(LocalPlaybackGate.Blocker.WAITING_FOR_SYNC)
+                    && !gate.hasLocalInterruptionOrPause()
+                    && !gate.hasBlocker(LocalPlaybackGate.Blocker.QUEUE_EMPTY);
+            if (!prebufferSyncHold && !gate.hasBlocker(LocalPlaybackGate.Blocker.AUDIO_FOCUS_TRANSIENT)
+                    && audioController != null) {
+                audioController.abandonFocus();
+            }
+            return false;
+        }
+        if (!gate.canRequestAudioFocus(true)) {
+            if (player.getPlayWhenReady()) player.setPlayWhenReady(false);
+            return false;
+        }
+        int result = audioController == null ? AudioManager.AUDIOFOCUS_REQUEST_GRANTED : audioController.requestFocus();
+        if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            applyEffectiveVolume();
+            if (!player.getPlayWhenReady()) player.setPlayWhenReady(true);
+            return true;
+        }
+        if (result == AudioManager.AUDIOFOCUS_REQUEST_DELAYED) {
+            gate.onDelayedFocusPending(true, audioController != null && audioController.hasExternalMediaSink());
+            if (player.getPlayWhenReady()) player.setPlayWhenReady(false);
+            if (fromTogether) together.onLocalGateChanged();
+            return false;
+        }
+        gate.onPermanentFocusLoss();
+        if (player.getPlayWhenReady()) player.setPlayWhenReady(false);
+        if (fromTogether) together.onLocalGateChanged();
+        return false;
+    }
+
+    private boolean isMeteredNetwork() {
+        ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+        return cm == null || cm.getActiveNetwork() == null || cm.isActiveNetworkMetered();
+    }
+
+    private boolean isConfirmedUnmeteredWifi() {
+        ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+        if (cm == null) return false;
+        Network active = cm.getActiveNetwork();
+        if (active == null) return false;
+        NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+        if (caps == null) return false;
+        boolean wifiOrEthernet = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET);
+        return wifiOrEthernet
+                && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                && !cm.isActiveNetworkMetered();
+    }
+
+    private static String songIdFromStreamUri(Uri uri) {
+        if (uri == null || uri.getPath() == null) return "";
+        String path = uri.getPath();
+        String prefix = "/api/stream/";
+        if (!path.startsWith(prefix)) return "";
+        String id = path.substring(prefix.length());
+        return id.matches("[1-9][0-9]*") ? id : "";
+    }
+
+    private void markQualityUnavailable(String songId, String quality) {
+        SongQualityMeta existing = songQualityCache.get(songId);
+        List<String> base = existing != null ? existing.available() : AdaptiveQualityController.CONSERVATIVE_FALLBACK;
+        List<String> filtered = new ArrayList<>();
+        for (String q : base) {
+            if (!q.equals(quality)) filtered.add(q);
+        }
+        if (filtered.isEmpty()) filtered.add("original");
+        songQualityCache.put(songId, new SongQualityMeta(java.util.Collections.unmodifiableList(filtered),
+                existing == null ? 0L : existing.sourceBitrateBps()));
+    }
+
+    List<String> availableQualitiesFor(String songId) {
+        if (songId == null || songId.isEmpty()) return AdaptiveQualityController.CONSERVATIVE_FALLBACK;
+        SongQualityMeta meta = songQualityCache.get(songId);
+        return meta != null ? meta.available() : AdaptiveQualityController.CONSERVATIVE_FALLBACK;
+    }
+
+    long sourceBitrateFor(String songId) {
+        if (songId == null || songId.isEmpty()) return 0L;
+        SongQualityMeta meta = songQualityCache.get(songId);
+        return meta != null ? meta.sourceBitrateBps() : 0L;
+    }
+
+    void ensureSongQualityLoaded(String songId) {
+        if (session == null || account == null || songId == null || !songId.matches("[1-9][0-9]*")) return;
+        if (songQualityCache.containsKey(songId) || !loadingSongQuality.add(songId)) return;
+        MusicCloudApi.Account owner = account;
+        reporter.execute(() -> {
+            try {
+                org.json.JSONObject info = api.get(owner, "/api/song_info/" + songId);
+                AudioQuality parsed = new AudioQuality(info);
+                long bps = info.optLong("bit_rate", 0L);
+                if (bps <= 0L && info.optBoolean("is_lossless", false)) {
+                    int sr = info.optInt("sample_rate", 0);
+                    int bits = info.optInt("bits_per_sample", 0);
+                    if (sr > 0 && bits > 0) bps = Math.round(sr * (long) bits * 2L * 0.65);
+                }
+                songQualityCache.put(songId, new SongQualityMeta(parsed.available, bps));
+            } catch (Exception ignored) {
+                // Keep conservative fallback if offline or unavailable.
+            } finally {
+                loadingSongQuality.remove(songId);
+            }
+        });
+    }
+
+    private void evaluateAdaptiveAndPersonalPreload() {
+        MediaItem current = player.getCurrentMediaItem();
+        if (current == null || account == null) return;
+        ensureSongQualityLoaded(current.mediaId);
+        long now = SystemClock.elapsedRealtime();
+        long bufferedAhead = Math.max(0L, player.getBufferedPosition() - player.getCurrentPosition());
+        long initialWait = (!trackEverReady && initialLoadStartedAtMs > 0) ? (now - initialLoadStartedAtMs) : 0L;
+        boolean buffering = player.getPlaybackState() == Player.STATE_BUFFERING;
+        String policy = prefs.getString("adaptive_quality_policy", AdaptiveQualityController.POLICY_ADAPTIVE);
+
+        // Adaptive downgrade check when actively trying to listen.
+        boolean tryingToPlay = together.active()
+                ? (together.wantsAuthoritativePlayback() && !gate.hasLocalInterruptionOrPause())
+                : player.getPlayWhenReady();
+        if (tryingToPlay) {
+            String curQuality = requestedQuality(current);
+            String downgrade = adaptiveQuality.evaluateDowngrade(current.mediaId, curQuality,
+                    availableQualitiesFor(current.mediaId), sourceBitrateFor(current.mediaId),
+                    bufferedAhead, initialWait, buffering, policy, now);
+            if (downgrade != null && !downgrade.equals(curQuality)) {
+                long targetPos = together.active() ? together.authoritativePosition() : player.getCurrentPosition();
+                switchQualityPreservingState(downgrade, targetPos, true);
+                return;
+            }
+        }
+
+        // Personal-mode deterministic next-track preload (Together mode triggers its own authoritative preload).
+        if (!together.active() && !buffering && !player.getShuffleModeEnabled()
+                && player.getRepeatMode() != Player.REPEAT_MODE_ONE) {
+            String preloadMode = prefs.getString("preload_next_mode", PlaybackPreloadCache.MODE_SMART);
+            if (!PlaybackPreloadCache.shouldAllowPreload(preloadMode, isMeteredNetwork(), isConfirmedUnmeteredWifi())) {
+                preloadCache.cancelPreload();
+                return;
+            }
+            long duration = player.getDuration();
+            long remaining = duration != C.TIME_UNSET && duration > 0 ? Math.max(0L, duration - player.getCurrentPosition()) : -1L;
+            int nextIdx = player.getNextMediaItemIndex();
+            boolean bufferedEnough = bufferedAhead >= 8_000L || (remaining >= 0 && bufferedAhead + 500L >= remaining);
+            if (nextIdx != C.INDEX_UNSET && remaining >= 0 && remaining <= 16_000L && bufferedEnough) {
+                MediaItem nextItem = player.getMediaItemAt(nextIdx);
+                preloadCache.preloadNext(nextItem.mediaId, requestedQuality(nextItem));
+            }
+        }
     }
 
     @MainThread static void stopForAppExit(Context context) {
@@ -258,12 +607,14 @@ public final class PlaybackService extends MediaSessionService {
                 String quality = qualityOrOriginal(args.getString(QUALITY, "original"));
                 MediaItem current = player.getCurrentMediaItem();
                 if (current != null && args.getBoolean("preferred")) {
+                    adaptiveQuality.markManualSelection(current.mediaId, quality);
                     int index = player.getCurrentMediaItemIndex();
                     updateQueueQuality(0, index, quality);
                     updateQueueQuality(index + 1, player.getMediaItemCount(), quality);
-                    changeQuality(quality);
+                    changeQuality(quality, false);
                 } else if (current != null && current.mediaId.equals(args.getString(MEDIA_ID))) {
-                    changeQuality(quality);
+                    adaptiveQuality.markManualSelection(current.mediaId, quality);
+                    changeQuality(quality, false);
                 }
             } else if (SET_ARTWORK.equals(command)) {
                 updateArtwork(args.getString(MEDIA_ID, ""), PlaybackTransport.artworkUri(args.getString("cover", "")));
@@ -286,28 +637,47 @@ public final class PlaybackService extends MediaSessionService {
     private void syncAccount() {
         MusicCloudApi.Account next = api.activeAccount();
         if (session == null || account == next) return;
+        gate.onAccountChanged();
+        personalWantsPlay = false;
         player.pause();
         player.stop();
         player.clearMediaItems();
         together.disconnect(true);
         account = next;
         transport.authorize(next);
+        preloadCache.setAccountId(next == null ? 0L : next.userId);
+        adaptiveQuality.resetForSession();
         observedQualities.clear();
+        songQualityCache.clear();
+        loadingSongQuality.clear();
         lastPlayed = "";
         reportedStats = false;
         spectrum.setEnabled(false);
         updateQuality();
     }
 
-    private void changeQuality(String quality) {
+    private void changeQuality(String quality, boolean autoAdjusted) {
+        long position = together.active() ? together.authoritativePosition() : player.getCurrentPosition();
+        switchQualityPreservingState(quality, position, autoAdjusted);
+    }
+
+    private void switchQualityPreservingState(String quality, long targetPositionMs, boolean autoAdjusted) {
         MediaItem item = player.getCurrentMediaItem();
         if (item == null || requestedQuality(item).equals(quality)) return;
+        boolean savedStats = reportedStats;
         int index = player.getCurrentMediaItemIndex();
-        long position = player.getCurrentPosition();
+        boolean shouldKeepPlaying = together.active()
+                ? gate.canEmitAudio(together.wantsAuthoritativePlayback())
+                : (player.getPlayWhenReady() && gate.canEmitAudio(true));
         player.replaceMediaItem(index, withQuality(item, quality));
-        player.seekTo(index, position);
+        player.seekTo(index, Math.max(0L, targetPositionMs));
         player.prepare();
+        // Never allow quality switching to bypass active audio focus or headset-lost blockers.
+        if (shouldKeepPlaying) emitAudioIfPermitted(true, together.active());
+        else player.setPlayWhenReady(false);
+        reportedStats = savedStats;
         updateQuality();
+        if (together.active()) together.changed();
     }
 
     private void updateQueueQuality(int start, int end, String quality) {
@@ -352,10 +722,12 @@ public final class PlaybackService extends MediaSessionService {
         if (current != null && current.localConfiguration != null) {
             extras.putString(MEDIA_ID, current.mediaId);
             extras.putString(QUALITY, observedQualities.getOrDefault(current.localConfiguration.uri, requestedQuality(current)));
+            extras.putBoolean(QUALITY_AUTO_ADJUSTED, adaptiveQuality.isAutoAdjusted());
         }
         Bundle old = session.getSessionExtras();
         if (!old.getString(MEDIA_ID, "").equals(extras.getString(MEDIA_ID, ""))
-                || !old.getString(QUALITY, "").equals(extras.getString(QUALITY, ""))) {
+                || !old.getString(QUALITY, "").equals(extras.getString(QUALITY, ""))
+                || old.getBoolean(QUALITY_AUTO_ADJUSTED, false) != extras.getBoolean(QUALITY_AUTO_ADJUSTED, false)) {
             session.setSessionExtras(extras);
         }
     }
@@ -389,15 +761,18 @@ public final class PlaybackService extends MediaSessionService {
 
     private void releasePlayback() {
         if (session == null) return;
+        gate.markSessionEnded();
         together.disconnect(false);
         api.unwatchAccount(accountChanged);
         networkChanges.close();
+        if (audioController != null) audioController.close();
         main.removeCallbacksAndMessages(null);
         MediaSession released = session;
         session = null;
         account = null;
         released.release();
         artwork.close();
+        preloadCache.close();
         reporter.shutdownNow();
         new Thread(transport::close, "MusicCloudPlaybackDisconnect").start();
         player.release();

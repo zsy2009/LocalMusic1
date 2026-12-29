@@ -203,6 +203,65 @@ public class PlaybackSpacingTest {
         }
     }
 
+    @Test public void newHeadingStatusesAndWaitingRoomNeverShiftLayoutAcrossScreenSizes() throws Exception {
+        try (var controller = Robolectric.buildActivity(Activity.class).setup()) {
+            Activity activity = controller.get();
+            activity.setTheme(R.style.MusicCloudTheme);
+            NativeViews ui = new NativeViews(activity, new ThemeColors(activity, "#3c6cb4"), () -> false);
+            var actions = (PlaybackScreen.Actions) Proxy.newProxyInstance(getClass().getClassLoader(),
+                    new Class<?>[]{PlaybackScreen.Actions.class}, (proxy, method, args) -> null);
+            try (CoverImages covers = new CoverImages(MusicCloudApi.get(activity))) {
+                PlaybackScreen screen = new PlaybackScreen(ui, covers, actions);
+                screen.song(new MusicCatalog.Song(1, "New Soul", List.of("Yael Naim"), "Yael Naim",
+                        "", "", 225000, false, false, 0));
+                String[][] statuses = {
+                        {"正在播放", ""},
+                        {"正在播放", " · 正在缓冲"},
+                        {"正在播放", " · 等待同步"},
+                        {"正在播放", " · 正在重连"},
+                        {"正在播放", " · 连接中断"},
+                        {"已暂停", " · 耳机已断开"},
+                        {"已暂停", " · 音频被占用"},
+                        {"已暂停", " · 等待重新收听"},
+                        {"正在播放", " · 正在重新同步"},
+                };
+                for (int[] size : new int[][]{{320, 560}, {360, 680}, {390, 840}, {418, 930}, {720, 360}}) {
+                    screen.controls(true, true, true, true, 0, false, true, "高品质 · 智能调整",
+                            new LocalPlaybackGate.HeadingStatus("正在播放", ""), "");
+                    layout(screen.view, ui.dp(size[0]), ui.dp(size[1]));
+                    Rect basePlay = bounds(screen, child(screen, "play"));
+                    Rect baseSeek = bounds(screen, child(screen, "seek"));
+                    List<Rect> baseMeta = metadataBounds(screen);
+                    for (String[] st : statuses) {
+                        screen.controls(true, true, true, true, 0, false, true, "高品质 · 智能调整",
+                                new LocalPlaybackGate.HeadingStatus(st[0], st[1]), "");
+                        layout(screen.view, ui.dp(size[0]), ui.dp(size[1]));
+                        var heading = (android.widget.TextView) child(screen, "playbackHeading");
+                        assertEquals(st[0] + st[1], heading.getText().toString());
+                        assertEquals(1, heading.getLineCount());
+                        assertEquals(basePlay, bounds(screen, child(screen, "play")));
+                        assertEquals(baseSeek, bounds(screen, child(screen, "seek")));
+                        assertEquals(baseMeta, metadataBounds(screen));
+                    }
+                }
+                // P0-05: Waiting-for-song-requests UI stays stable and disables invalid controls
+                int[] addTapped = {0};
+                screen.showRoomWaiting(true, () -> addTapped[0]++);
+                layout(screen.view, ui.dp(360), ui.dp(680));
+                assertEquals("大家点的歌已播完", ((android.widget.TextView) child(screen, "title")).getText().toString());
+                assertEquals("等待下一次点歌", ((android.widget.TextView) child(screen, "artist")).getText().toString());
+                assertFalse(child(screen, "seek").isEnabled());
+                assertFalse(child(screen, "play").isEnabled());
+                assertFalse(child(screen, "next").isEnabled());
+                View cta = child(screen, "quality");
+                assertEquals(View.VISIBLE, cta.getVisibility());
+                assertEquals("＋ 去点歌", ((android.widget.TextView) cta).getText().toString());
+                cta.performClick();
+                assertEquals(1, addTapped[0]);
+            }
+        }
+    }
+
     private static List<Rect> metadataBounds(PlaybackScreen screen) throws Exception {
         List<Rect> result = new ArrayList<>();
         if (!screen.lyricsVisible()) {

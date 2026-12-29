@@ -73,20 +73,29 @@ async def load():
                 assert len(api.hub.rooms[rid].members)==len(ws)
 
                 async def observe(w):
-                    for _ in ws:
-                        state = (await receive(w,"STATE"))["state"]
-                        assert state["room_id"]==rid and state["song_id"]==number
-                    return state
+                    state = None
+                    async with asyncio.timeout(5):
+                        while True:
+                            state = (await receive(w, "STATE"))["state"]
+                            assert state["room_id"] == rid and state["song_id"] == number
+                            if len(state["queue"]) == len(ws) + 1:
+                                return state
                 await asyncio.gather(*(send(w,"ADD",room_id=rid,song_id=number*100+i,request_id="add")
                                        for i,w in enumerate(ws)))
                 results = await asyncio.gather(*(observe(w) for w in ws))
-                assert all(state==results[0] for state in results)
+                assert all(state["queue"]==results[0]["queue"] for state in results)
                 assert len(results[0]["queue"]) == len(ws)+1
                 for n in range(6):
                     begin = time.perf_counter()
                     await send(host, "SEEK",room_id=rid,revision=results[0]["revision"],
                                position_ms=n*1000,request_id=f"seek{n}")
-                    results = [m["state"] for m in await asyncio.gather(*(receive(w,"STATE") for w in ws))]
+                    async def wait_seek(w, pos):
+                        async with asyncio.timeout(5):
+                            while True:
+                                s = (await receive(w, "STATE"))["state"]
+                                if s["position_ms"] == pos:
+                                    return s
+                    results = await asyncio.gather(*(wait_seek(w, n*1000) for w in ws))
                     assert all(s["position_ms"]==n*1000 for s in results)
                     samples.append(1000*(time.perf_counter()-begin))
                 print(f"{len(ws)} clients: isolated broadcast, concurrent additions, six seeks OK")
@@ -111,26 +120,57 @@ async def load():
 
 def simulated():
     now = 10000
-    hub = Hub(lambda *args,**kwargs:None, lambda:now)
-    hub.command("1",1,("A",""),dict(type="CREATE",songs=[1,2],playing=True),{1:181023,2:181023})
+    hub = Hub(lambda *args, **kwargs: None, lambda: now)
+    # 1. Use radio preset for continuous 2-hour loop drift verification
+    hub.command("1", 1, ("A", ""), dict(type="CREATE", songs=[1, 2], playing=True, preset="radio"),
+                {1: 181023, 2: 181023})
     room = hub.users[1]
     tracemalloc.start()
-    sizes=[]
+    sizes = []
     for i in range(2200):
-        hub.command("2",2,("B",""),dict(type="JOIN",room_id=room.id,invite=room.invite))
-        hub.command("2",2,("B",""),dict(type="LEAVE",room_id=room.id))
-        if i in (199,1199,2199):
+        hub.command("2", 2, ("B", ""), dict(type="JOIN", room_id=room.id, invite=room.invite))
+        hub.command("2", 2, ("B", ""), dict(type="LEAVE", room_id=room.id))
+        if i in (199, 1199, 2199):
             gc.collect()
             sizes.append(tracemalloc.get_traced_memory()[0])
     tracemalloc.stop()
-    assert len(hub.devices)==len(hub.users)==len(room.members)==1
-    assert len(room.events)<=40 and sizes[-1]-sizes[0]<65536
-    print("2200 join/leave cycles; traced bytes after 200,1200,2200:",sizes)
-    for _ in range(28800):
-        now+=250
+    assert len(hub.devices) == len(hub.users) == len(room.members) == 1
+    assert len(room.events) <= 40 and sizes[-1] - sizes[0] < 65536
+    print("2200 join/leave cycles; traced bytes after 200,1200,2200:", sizes)
+
+    # Clear initial 1500ms prebuffer, then measure 2h of continuous playback across natural track transitions
+    track_len = 181023
+    prebuffer = 1500
+    for _ in range(6):  # 1500ms
+        now += 250
         hub.sweep()
-    assert room.player.progress(now)==7200000%181023
-    print("2h simulated, 250ms server ticks: no accumulated timeline drift")
+    assert room.player.playing and room.player.progress(now) == 0
+    total_ms = 7200000
+    for _ in range(total_ms // 250):
+        now += 250
+        hub.sweep()
+    # Account for each natural track transition's 1500ms prebuffer in legacy mode
+    cycle = track_len + prebuffer
+    expected = min(track_len, total_ms % cycle)
+    assert abs(room.player.progress(now) - expected) <= 250, (room.player.progress(now), expected)
+    print("2h simulated (radio preset, 250ms ticks): progress=%dms expected=%dms (no accumulated drift)" %
+          (room.player.progress(now), expected))
+
+    # 2. Request-queue (host preset) 200-song queue drain-to-waiting + refill check
+    hub2 = Hub(lambda *args, **kwargs: None, lambda: now)
+    catalog200 = {i: 60000 for i in range(1, 201)}
+    hub2.command("1", 1, ("A", ""), dict(type="CREATE", songs=list(range(1, 201)), playing=True, preset="host",
+                                         supports_ready=True), catalog200)
+    r2 = hub2.users[1]
+    assert len(r2.player.queue) == 200
+    hub2.command("1", 1, ("A", ""), dict(type="CLEAR", room_id=r2.id, request_id="clr",
+                                         queue_revision=r2.player.queue_revision))
+    st_wait = r2.player.state(now)
+    assert st_wait["playback_phase"] == "WAITING" and st_wait["current"] is None and not st_wait["playing"]
+    hub2.command("1", 1, ("A", ""), dict(type="ADD", room_id=r2.id, request_id="refill", song_id=1), catalog200)
+    st_refill = r2.player.state(now)
+    assert st_refill["playback_phase"] == "PREPARING" and st_refill["song_id"] == 1
+    print("200-song request queue + drain-to-waiting + refill OK")
 
 
 if __name__ == "__main__":

@@ -81,6 +81,21 @@
 #tg-panel form button {white-space:nowrap}
 #tg-panel #tg-list .tg-row button {min-width:30px; min-height:32px}
 #tg-panel #tg-list .tg-row.marked {color:#9cf7b9}
+#tg-panel #tg-list .tg-row.tg-mine small {color:#77ef9c}
+#tg-panel #tg-list .tg-row.tg-msg-sending {opacity:.72}
+#tg-panel #tg-list .tg-row.tg-msg-failed small {color:#ff9e96}
+#tg-panel .tg-status-btn {cursor:pointer; display:inline-flex; align-items:center; gap:6px}
+#tg-panel .tg-dot {width:7px; height:7px; border-radius:50%; background:#7b8882; flex:none}
+#tg-panel .tg-dot-connected, #tg-panel .tg-dot-preparing {background:#4ce284}
+#tg-panel .tg-dot-fluctuating, #tg-panel .tg-dot-reconnecting {background:#d5b96f}
+#tg-panel .tg-dot-disconnected {background:#e8857d}
+#tg-panel .tg-net-details {white-space:pre-line; font-size:12px; line-height:1.6; color:#c7d3cd; background:#ffffff08; border:1px solid #ffffff12; border-radius:12px; padding:10px 12px}
+#tg-panel .tg-prompt {background:#1d2823; border:1px solid #1ed76044; border-radius:14px; padding:12px; display:flex; flex-direction:column; gap:6px}
+#tg-panel .tg-prompt-actions {display:flex; gap:8px; margin-top:4px; flex-wrap:wrap}
+#tg-panel .tg-prompt-actions button {flex:1}
+#tg-panel .tg-expired {background:#f2ae3518; color:#ffd18e; border:1px solid #f2ae3540; border-radius:12px; padding:10px 12px; margin-bottom:10px; font-size:13px}
+#tg-panel .tg-emoji-row {display:flex; gap:6px; padding-top:8px}
+#tg-panel .tg-emoji-row button {flex:1}
 #tg-panel #tg-list .tg-row img {object-fit:cover}
 #tg-panel #tg-list input {scroll-margin-top:10px}
 #tg-panel #tg-list {overscroll-behavior:contain; overflow-wrap:anywhere}

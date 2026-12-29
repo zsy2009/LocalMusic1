@@ -56,7 +56,7 @@ from pydantic import BaseModel, Field
 from database import get_db_connection
 from android_activation import android_router
 from audio_quality import audio_info, available_qualities, media_tool, playback_file
-from lyrics import get_or_fetch_lyrics
+from lyrics import LRC_DIR, folder_lyrics, get_or_fetch_lyrics
 from lyric_translation import LyricsChanged, translation_info
 from public_proxy import PublicProxyHeaders
 from together import Together
@@ -718,6 +718,7 @@ app.mount("/avatars", StaticFiles(directory=AVATARS_DIR), name="avatars")
 os.makedirs(CUSTOM_COVERS_DIR, exist_ok=True)
 app.mount("/custom-covers", StaticFiles(directory=CUSTOM_COVERS_DIR), name="custom-covers")
 os.makedirs(CUSTOM_LYRICS_DIR, exist_ok=True)
+LRC_DIR.mkdir(exist_ok=True)
 os.makedirs(TICKET_ATTACHMENTS_DIR, exist_ok=True)
 os.makedirs(ANNOUNCEMENT_ATTACHMENTS_DIR, exist_ok=True)
 
@@ -1069,13 +1070,11 @@ def apply_custom_cover_to_song_payload(song: dict) -> dict:
 
 def get_custom_lyrics_text(song_id: int) -> str | None:
     """Return global custom lyrics text for a song when a .lrc file exists."""
-    path = get_custom_lyrics_path(song_id)
-    if not os.path.isfile(path):
-        return None
+    path = Path(get_custom_lyrics_path(song_id))
     try:
-        text = open(path, "r", encoding="utf-8-sig").read().strip()
-    except UnicodeDecodeError:
-        text = open(path, "r", encoding="utf-8", errors="replace").read().strip()
+        text = path.read_text(encoding="utf-8-sig", errors="replace").strip()
+    except OSError:
+        return None
     return text or None
 
 
@@ -3829,18 +3828,27 @@ def delete_custom_lyrics(song_id: int, user: dict = Depends(get_current_user)):
     return {"song_id": song_id, "has_custom_lyrics": False, "custom_lyrics": ""}
 
 
-@app.get("/api/lyrics/{song_id}")
+def resolve_lyrics(song_id: int, *, cached_only: bool = False):
+    if text := get_custom_lyrics_text(song_id):
+        return text, "custom"
+    if text := folder_lyrics(song_id):
+        return text, "lrc"
+    return get_or_fetch_lyrics(song_id, cached_only=cached_only), "netease"
+
+
+@app.get("/api/lyrics/{song_id}", responses={404: {"description": "未找到可用歌词"}})
 def lyrics(song_id: int, user: dict = Depends(get_current_user)):
-    """Return global custom lyrics first; otherwise return normal cached/fetched lyrics."""
-    custom_lyrics = get_custom_lyrics_text(song_id)
-    lyrics_text = custom_lyrics or get_or_fetch_lyrics(song_id)
-    return {"song_id": song_id, "lyrics": lyrics_text, "source": "custom" if custom_lyrics else "default",
+    """Resolve custom lyrics, local LRC files, then cached or online NetEase lyrics."""
+    lyrics_text, source = resolve_lyrics(song_id)
+    if not lyrics_text or not lyrics_text.strip():
+        raise HTTPException(status_code=404, detail="未找到可用歌词")
+    return {"song_id": song_id, "lyrics": lyrics_text, "source": source,
             **translation_info(lyrics_text)}
 
 
 @app.post("/api/lyrics/{song_id}/translation")
 def translate_lyrics(song_id: int, revision: str, user: dict = Depends(get_current_user)):
-    text = get_custom_lyrics_text(song_id) or get_or_fetch_lyrics(song_id, cached_only=True)
+    text, _ = resolve_lyrics(song_id, cached_only=True)
     try:
         result = translation_info(text, revision)
     except LyricsChanged:
@@ -3890,7 +3898,8 @@ def stream_song(
     source = _song_audio_path(song_id)
     try:
         file_path, mime_type, actual_quality = playback_file(source, quality)
-        file_size = file_path.stat().st_size
+        file_stat = file_path.stat()
+        file_size = file_stat.st_size
     except FileNotFoundError as error:
         raise HTTPException(status_code=404, detail="File missing on disk") from error
     except (OSError, subprocess.SubprocessError) as error:
@@ -3901,6 +3910,8 @@ def stream_song(
     stream_headers = {
         "Accept-Ranges": "bytes",
         "Access-Control-Allow-Origin": "*",
+        "Cache-Control": "private, max-age=300",
+        "ETag": f'"{file_size:x}-{file_stat.st_mtime_ns:x}-{actual_quality}"',
         "X-MusicCloud-Quality": actual_quality,
     }
 

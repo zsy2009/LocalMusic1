@@ -1,5 +1,84 @@
+from contextlib import closing
+import os
+from pathlib import Path, PureWindowsPath
+import re
+
 import requests
 from database import get_db_connection
+
+LRC_DIR = Path(__file__).resolve().parents[1] / "LRC"
+LRC_LIMIT = 512 * 1024
+
+
+def _read_lrc(stem: str) -> str | None:
+    # Never interpret metadata as paths, device names or alternate data streams.
+    name = stem + ".lrc"
+    if not stem or re.search(r'[<>:"/\\|?*\x00-\x1f]', stem) or PureWindowsPath(name).is_reserved():
+        return None
+    path = LRC_DIR / name
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        with path.open("rb") as f:
+            data = f.read(LRC_LIMIT + 1)
+    except OSError:
+        return None
+    if len(data) > LRC_LIMIT:
+        return None
+    encodings = ("utf-16",) if data.startswith((b"\xff\xfe", b"\xfe\xff")) else ("utf-8-sig", "gb18030")
+    for encoding in encodings:
+        try:
+            text = data.decode(encoding).strip()
+        except UnicodeError:
+            continue
+        return text if text and "\x00" not in text else None
+    return None
+
+
+def folder_lyrics(song_id: int) -> str | None:
+    direct = _read_lrc(f"song_{song_id}")
+    if direct:
+        return direct
+    # Avoid a metadata query for installations without local lyrics.
+    try:
+        with os.scandir(LRC_DIR) as files:
+            if not any(f.name.lower().endswith(".lrc") for f in files):
+                return None
+    except OSError:
+        return None
+    with closing(get_db_connection()) as conn, closing(conn.cursor()) as cursor:
+        cursor.execute("""
+            SELECT s.Title, s.FilePath, a.Name AS ArtistName
+            FROM Songs s
+            LEFT JOIN Song_Artist_Mapping m ON m.SongID = s.SongID
+            LEFT JOIN Artists a ON a.ArtistID = m.ArtistID
+            WHERE s.SongID = ? ORDER BY m.ArtistID
+        """, (song_id,))
+        rows = cursor.fetchall()
+    if not rows:
+        return None
+    title = (rows[0].Title or "").strip()
+    artists = [r.ArtistName.strip() for r in rows if r.ArtistName and r.ArtistName.strip()]
+    candidates = []
+    if title and artists:
+        for artist in ("、".join(artists), artists[0]):
+            candidates.extend((f"{artist} - {title}", f"{title} - {artist}"))
+    candidates.extend((PureWindowsPath(rows[0].FilePath or "").stem, title))
+    for stem in dict.fromkeys(candidates):
+        if re.fullmatch(r"song_\d+", stem, re.I):
+            continue
+        text = _read_lrc(stem)
+        if not text:
+            continue
+        if stem.casefold() == title.casefold():
+            with closing(get_db_connection()) as conn, closing(conn.cursor()) as cursor:
+                cursor.execute("SELECT TOP 1 SongID FROM Songs WHERE Title = ? AND SongID <> ?",
+                               (title, song_id))
+                if cursor.fetchone():
+                    continue
+        return text
+    return None
+
 
 # ── NetEase Cloud Music API ────────────────────────────────────────
 # ``/api/search/get/web`` may now return an encrypted string in ``result``.

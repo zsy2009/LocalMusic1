@@ -15,12 +15,15 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.google.android.material.radiobutton.MaterialRadioButton;
 
-import java.text.CollationKey;
-import java.text.Collator;
+import android.icu.text.CollationKey;
+import android.icu.text.Collator;
+import android.icu.text.RuleBasedCollator;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
@@ -42,24 +45,29 @@ final class SongSorting {
                 rows.sort((descending ? added.reversed() : added).thenComparingLong(row -> row.song().id()));
                 return;
             }
-            Collator names = Collator.getInstance();
+            Collator names = Collator.getInstance(Locale.SIMPLIFIED_CHINESE);
+            if (names instanceof RuleBasedCollator rules) rules.setNumericCollation(true);
+            var keys = new HashMap<String, CollationKey>();
             List<NamedRow> sorted = new ArrayList<>(rows.size());
             for (LibraryScreen.Row row : rows) {
-                String value = switch (field) {
-                    case TITLE -> row.song().title();
-                    case ARTIST -> row.song().artists();
-                    case ALBUM -> row.song().album();
-                    default -> throw new IllegalStateException();
-                };
-                sorted.add(new NamedRow(row, names.getCollationKey(value)));
+                var song = row.song();
+                String artist = song.artistNames().isEmpty() ? song.artists() : song.artistNames().get(0);
+                sorted.add(new NamedRow(row, keys.computeIfAbsent(artist, names::getCollationKey),
+                        keys.computeIfAbsent(song.album(), names::getCollationKey),
+                        keys.computeIfAbsent(song.title(), names::getCollationKey)));
             }
-            Comparator<NamedRow> byName = Comparator.comparing(NamedRow::name);
+            Comparator<NamedRow> byName = switch (field) {
+                case ARTIST -> Comparator.comparing(NamedRow::artist).thenComparing(NamedRow::album).thenComparing(NamedRow::title);
+                case TITLE -> Comparator.comparing(NamedRow::title).thenComparing(NamedRow::artist).thenComparing(NamedRow::album);
+                case ALBUM -> Comparator.comparing(NamedRow::album).thenComparing(NamedRow::artist).thenComparing(NamedRow::title);
+                default -> throw new IllegalStateException();
+            };
             sorted.sort((descending ? byName.reversed() : byName).thenComparingLong(row -> row.row.song().id()));
             for (int i = 0; i < sorted.size(); i++) rows.set(i, sorted.get(i).row);
         }
     }
 
-    private record NamedRow(LibraryScreen.Row row, CollationKey name) { }
+    private record NamedRow(LibraryScreen.Row row, CollationKey artist, CollationKey album, CollationKey title) { }
 
     static void choose(NativeViews ui, Order order, boolean custom, Consumer<Order> select, Runnable edit) {
         LinearLayout form = ui.form();

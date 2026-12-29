@@ -85,6 +85,12 @@ public class TogetherTest {
         JSONObject s=json("position_ms",500,"updated_at_ms",10000,"playing",true,
                 "playback_rate",1,"current",json("duration_ms",10000000));
         assertEquals(7200500,clock.target(s,7200000));
+        JSONObject waiting=json("position_ms",0,"updated_at_ms",11500,"start_at_ms",11500,
+                "playing",false,"current",json("duration_ms",60000));
+        assertEquals(900,clock.startDelay(waiting,600));
+        assertEquals(0,clock.target(waiting,1499));
+        assertEquals(0,clock.startDelay(waiting,1500));
+        assertEquals(50,clock.target(waiting,1550));
         assertEquals(1f,TogetherClock.factor(70,true),.001f);
         assertEquals(1f,TogetherClock.factor(-240,false),.001f);
         assertTrue(TogetherClock.factor(-240,true)<1);
@@ -181,6 +187,14 @@ public class TogetherTest {
 
             // 40 queued tracks live inside the dedicated playlist RecyclerView
             assertEquals(40, panel.queueList.getAdapter().getItemCount());
+            assertEquals(android.text.TextUtils.TruncateAt.MARQUEE, panel.nowAccess.getEllipsize());
+            assertTrue(panel.nowAccess.isSelected());
+            assertEquals(android.text.TextUtils.TruncateAt.MARQUEE, panel.nowSub.getEllipsize());
+            assertTrue(panel.nowSub.isSelected());
+            CharSequence subtitle = panel.nowSub.getText();
+            assertTrue(subtitle.toString().contains("Alice 点播 · 下一首 Song 2"));
+            player.changed();
+            assertSame(subtitle, panel.nowSub.getText());
 
             // Switch to Telegram-style chat tab
             panel.selectSection(2);
@@ -199,8 +213,24 @@ public class TogetherTest {
             // Typing draft is preserved across incoming room STATE refreshes
             panel.chatInput.requestFocus();
             panel.chatInput.setText("草稿不丢失");
+            panel.setTyping(true);
+            assertFalse(panel.nowAccess.isShown());
+            assertTrue(panel.chatInput.isShown());
+            assertTrue(panel.chatList.isShown());
+            android.view.View decor = panel.chatInput.getRootView();
+            int width = activity.ui.dp(340), height = activity.ui.dp(300);
+            decor.measure(android.view.View.MeasureSpec.makeMeasureSpec(width, android.view.View.MeasureSpec.EXACTLY),
+                    android.view.View.MeasureSpec.makeMeasureSpec(height, android.view.View.MeasureSpec.AT_MOST));
+            decor.layout(0, 0, width, decor.getMeasuredHeight());
+            assertTrue(panel.chatList.getHeight() >= activity.ui.dp(80));
+            android.graphics.Rect input = new android.graphics.Rect();
+            panel.chatInput.getDrawingRect(input);
+            ((android.view.ViewGroup) decor).offsetDescendantRectToMyCoords(panel.chatInput, input);
+            assertTrue(input.top > 0 && input.bottom <= height);
             player.changed();
             assertEquals("草稿不丢失", panel.chatInput.getText().toString());
+            panel.setTyping(false);
+            assertTrue(panel.nowAccess.isShown());
 
             // Scroll up to top -> floating "↓ 最新消息" button appears; new peer message updates unread count
             panel.chatList.scrollToPosition(0);
@@ -402,6 +432,10 @@ public class TogetherTest {
                     && b.state.optJSONArray("members").length()==3,a,b);
             a.wire.send(TogetherWire.command(a.state,"NEXT"));
             until(()->b.state.optInt("song_id")==2 && a.state.optInt("song_id")==2,a,b);
+            assertFalse(a.state.optBoolean("playing"));
+            assertTrue(a.state.optLong("start_at_ms") > 0);
+            assertEquals(a.state.optLong("start_at_ms"), b.state.optLong("start_at_ms"));
+            until(()->a.state.optBoolean("playing") && b.state.optBoolean("playing"),a,b);
             b.wire.send(TogetherWire.command(b.state,"PAUSE"));
             until(()->!a.state.optBoolean("playing") && !b.state.optBoolean("playing"),a,b);
             b.wire.send(TogetherWire.command(b.state,"SEEK","position_ms",18400));

@@ -31,6 +31,9 @@ final class AccountScreen {
     private final TextView username;
     private final ImageView avatar;
     private final TextView preferred;
+    private final TextView preloadNextRow;
+    private final TextView adaptiveQualityRow;
+    private final TextView mediaControlRow;
     private AlertDialog qualityDialog;
     private CharSequence[] qualityLabels;
     private final MaterialSwitch visualizer;
@@ -68,12 +71,26 @@ final class AccountScreen {
 
         LinearLayout playback = section(panel, "播放设置");
         preferred = row(playback, "默认音质", "", this::chooseQuality);
+        adaptiveQualityRow = row(playback, "音质适应策略", adaptivePolicyLabel(), this::chooseAdaptivePolicy);
+        preloadNextRow = row(playback, "提前加载下一首", preloadModeLabel(), this::choosePreloadMode);
         visualizer = switchRow(playback, activity.getString(R.string.rhythm_bar));
         switchSummary(playback, R.string.rhythm_bar_detail);
         visualizer.setOnCheckedChangeListener((button, enabled) -> {
             if (!updating) activity.changeVisualizer(enabled);
         });
         row(playback, "听歌统计", "", pages::stats);
+
+        LinearLayout audioSection = section(panel, "音频与设备");
+        MaterialSwitch pauseNoisy = switchRow(audioSection, "拔出耳机时暂停");
+        pauseNoisy.setChecked(activity.prefs.getBoolean("audio_pause_noisy", true));
+        pauseNoisy.setOnCheckedChangeListener((b, on) -> activity.prefs.edit().putBoolean("audio_pause_noisy", on).apply());
+        MaterialSwitch resumeReconnect = switchRow(audioSection, "重新连接耳机后恢复播放");
+        resumeReconnect.setChecked(activity.prefs.getBoolean("audio_resume_reconnect", false));
+        resumeReconnect.setOnCheckedChangeListener((b, on) -> activity.prefs.edit().putBoolean("audio_resume_reconnect", on).apply());
+        MaterialSwitch resumeInterrupt = switchRow(audioSection, "临时音频中断结束后恢复");
+        resumeInterrupt.setChecked(activity.prefs.getBoolean("audio_resume_interruption", true));
+        resumeInterrupt.setOnCheckedChangeListener((b, on) -> activity.prefs.edit().putBoolean("audio_resume_interruption", on).apply());
+        mediaControlRow = row(audioSection, "一起听时系统媒体控制", mediaControlLabel(), this::chooseMediaControl);
 
         LinearLayout preferences = section(panel, "应用设置");
         row(preferences, "主题颜色", "", this::chooseTheme);
@@ -259,6 +276,63 @@ final class AccountScreen {
             dialog.dismiss();
         }).setNegativeButton(android.R.string.cancel, null)
                 .setOnDismissListener(dialog -> qualityDialog = null).show();
+    }
+
+    private String preloadModeLabel() {
+        return switch (activity.prefs.getString("preload_next_mode", PlaybackPreloadCache.MODE_SMART)) {
+            case PlaybackPreloadCache.MODE_OFF -> "关闭";
+            case PlaybackPreloadCache.MODE_WIFI_ONLY -> "仅 Wi-Fi";
+            default -> "智能预加载（推荐）";
+        };
+    }
+
+    private void choosePreloadMode() {
+        String[] keys = { PlaybackPreloadCache.MODE_OFF, PlaybackPreloadCache.MODE_SMART, PlaybackPreloadCache.MODE_WIFI_ONLY };
+        String[] labels = { "关闭", "智能预加载（推荐）", "仅 Wi-Fi" };
+        String saved = activity.prefs.getString("preload_next_mode", PlaybackPreloadCache.MODE_SMART);
+        int selected = Math.max(0, java.util.Arrays.asList(keys).indexOf(saved));
+        ui.dialog("提前加载下一首").setSingleChoiceItems(labels, selected, (d, i) -> {
+            activity.prefs.edit().putString("preload_next_mode", keys[i]).apply();
+            detail(preloadNextRow, labels[i]);
+            d.dismiss();
+        }).setNegativeButton(android.R.string.cancel, null).show();
+    }
+
+    private String adaptivePolicyLabel() {
+        return switch (activity.prefs.getString("adaptive_quality_policy", AdaptiveQualityController.POLICY_ADAPTIVE)) {
+            case AdaptiveQualityController.POLICY_SMOOTH -> "优先流畅";
+            case AdaptiveQualityController.POLICY_LOCKED -> "始终使用首选音质";
+            default -> "智能适应网络（推荐）";
+        };
+    }
+
+    private void chooseAdaptivePolicy() {
+        String[] keys = { AdaptiveQualityController.POLICY_ADAPTIVE, AdaptiveQualityController.POLICY_SMOOTH, AdaptiveQualityController.POLICY_LOCKED };
+        String[] labels = { "智能适应网络（推荐）", "优先流畅", "始终使用首选音质" };
+        String saved = activity.prefs.getString("adaptive_quality_policy", AdaptiveQualityController.POLICY_ADAPTIVE);
+        int selected = Math.max(0, java.util.Arrays.asList(keys).indexOf(saved));
+        ui.dialog("音质适应策略").setSingleChoiceItems(labels, selected, (d, i) -> {
+            activity.prefs.edit().putString("adaptive_quality_policy", keys[i]).apply();
+            detail(adaptiveQualityRow, labels[i]);
+            d.dismiss();
+        }).setNegativeButton(android.R.string.cancel, null).show();
+    }
+
+    private String mediaControlLabel() {
+        return "room".equals(activity.prefs.getString("together_media_control", "local"))
+                ? "按房间权限控制播放" : "仅控制本机（推荐）";
+    }
+
+    private void chooseMediaControl() {
+        String[] keys = { "local", "room" };
+        String[] labels = { "仅控制本机（推荐）", "按房间权限控制播放" };
+        String saved = activity.prefs.getString("together_media_control", "local");
+        int selected = "room".equals(saved) ? 1 : 0;
+        ui.dialog("一起听时系统媒体控制").setSingleChoiceItems(labels, selected, (d, i) -> {
+            activity.prefs.edit().putString("together_media_control", keys[i]).apply();
+            detail(mediaControlRow, labels[i]);
+            d.dismiss();
+        }).setNegativeButton(android.R.string.cancel, null).show();
     }
 
     private void chooseTheme() {

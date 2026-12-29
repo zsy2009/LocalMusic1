@@ -1,4 +1,4 @@
-const CACHE_NAME = 'musiccloud-v69-mobile-ui-fix1';
+const CACHE_NAME = 'musiccloud-v2.2.6';
 const ASSETS = [];
 
 self.addEventListener('install', (e) => {

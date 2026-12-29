@@ -49,6 +49,62 @@ def setUpModule():
     import main
 
 
+class LyricPriorityTests(unittest.TestCase):
+    def setUp(self):
+        import lyrics
+        self.lrc = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.custom = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(lyrics, "LRC_DIR", self.lrc))
+        self.enterContext(patch.object(main, "CUSTOM_LYRICS_DIR", str(self.custom)))
+        self.remote = self.enterContext(patch.object(main, "get_or_fetch_lyrics", return_value="online"))
+        db = self.enterContext(patch.object(lyrics, "get_db_connection"))
+        self.cursor = db.return_value.cursor.return_value
+        self.cursor.fetchall.return_value = [
+            SimpleNamespace(Title="示例", ArtistName=name, FilePath=r"D:\test\01-demo.flac")
+            for name in ("甲", "乙")]
+        self.cursor.fetchone.return_value = None
+
+    def test_priority_and_live_replacement(self):
+        local = self.lrc / "song_7.lrc"
+        local.write_text("local", encoding="utf-8-sig")
+        custom = self.custom / "song_7.lrc"
+        custom.write_text("custom", encoding="utf-8")
+        self.assertEqual(main.resolve_lyrics(7), ("custom", "custom"))
+        custom.unlink()
+        self.assertEqual(main.resolve_lyrics(7), ("local", "lrc"))
+        local.write_text("新版", encoding="utf-16")
+        with patch.object(main, "translation_info", return_value={"translations": {"0": "test"}}) as tr:
+            main.translate_lyrics(7, "rev")
+            tr.assert_called_once_with("新版", "rev")
+        self.remote.assert_not_called()
+        local.unlink()
+        self.assertEqual(main.resolve_lyrics(7), ("online", "netease"))
+        self.remote.assert_called_once_with(7, cached_only=False)
+        self.remote.return_value = None
+        with self.assertRaises(main.HTTPException) as error:
+            main.lyrics(7)
+        self.assertEqual(error.exception.status_code, 404)
+
+    def test_names_encoding_and_ambiguous_title(self):
+        for name in ("示例", "01-demo", "示例 - 甲", "甲 - 示例", "甲、乙 - 示例"):
+            (self.lrc / (name + ".lrc")).write_text(name, encoding="gb18030")
+            self.assertEqual(main.resolve_lyrics(7), (name, "lrc"))
+        self.remote.assert_not_called()
+        for f in self.lrc.iterdir():
+            if f.name != "示例.lrc":
+                f.unlink()
+        self.cursor.fetchone.return_value = (8,)
+        self.assertEqual(main.resolve_lyrics(7), ("online", "netease"))
+
+    def test_empty_oversize_and_unsafe_names(self):
+        import lyrics
+        (self.lrc / "song_7.lrc").write_text("   ", encoding="utf-8")
+        (self.lrc / "01-demo.lrc").write_bytes(b"x" * (lyrics.LRC_LIMIT + 1))
+        self.assertEqual(main.resolve_lyrics(7), ("online", "netease"))
+        self.assertIsNone(lyrics._read_lrc("../song_7"))
+        self.assertIsNone(lyrics._read_lrc("C:\\other"))
+
+
 class TestDatabase:
     """Only emulate result rows. Run the application's actual auth and ban logic."""
     def __init__(self):
@@ -207,9 +263,12 @@ class TogetherTests(unittest.IsolatedAsyncioTestCase):
                         full = await client.get(url)
                         self.assertEqual(full.status_code, 200)
                         self.assertEqual(full.headers["X-MusicCloud-Quality"], quality)
+                        self.assertEqual(full.headers.get("Cache-Control"), "private, max-age=300")
+                        self.assertTrue(full.headers.get("ETag"))
                         mid = len(full.content)//2
                         chunk = await client.get(url, headers={"Range": f"bytes={mid}-{mid+255}"})
                         self.assertEqual(chunk.status_code, 206)
+                        self.assertEqual(chunk.headers.get("Cache-Control"), "private, max-age=300")
                         self.assertEqual(chunk.content, full.content[mid:mid+256])
 
     async def test_dual_stack_wss(self):
@@ -409,6 +468,125 @@ class TogetherTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await client.get(url, headers=HEADERS)).status_code, 200)
             bad = {**HEADERS, "X-MusicCloud-Proxy-Token": "invalid"}
             self.assertEqual((await client.get(url, headers=bad)).status_code, 403)
+
+    async def test_capabilities_smart_ready_and_chat_ack_over_ws(self):
+        self.enterContext(patch.object(self.service, "_catalog", lambda ids: {i: 120000 for i in ids}))
+        async with self.client() as a, self.client() as b:
+            await self.login(a, "alice")
+            auth_a = await self.read(a)
+            self.assertEqual(auth_a["type"], "AUTH_SUCCESS")
+            self.assertEqual(auth_a.get("protocol_version"), 1)
+            self.assertIn("ready", auth_a.get("capabilities", []))
+            self.assertIn("chat_ack", auth_a.get("capabilities", []))
+            await self.authorized(b, "bob")
+
+            await a.send(json.dumps(dict(type="CREATE", songs=[1, 2], playing=True, preset="shared", supports_ready=True)))
+            st0 = (await self.read(a))["state"]
+            rid = st0["room_id"]
+            self.assertEqual(st0["playback_phase"], "PREPARING")
+            await a.send(json.dumps(dict(type="INVITE", room_id=rid, request_id="inv")))
+            invite = (await self.read(a))["invite"]
+            await b.send(json.dumps(dict(type="JOIN", room_id=rid, invite=invite, supports_ready=True)))
+            st_a = (await self.read(a))["state"]
+            st_b = (await self.read(b))["state"]
+            self.assertEqual(st_a["prepare"]["participant_count"], 2)
+            pid = st_a["playback_id"]
+
+            await a.send(json.dumps(dict(type="READY", room_id=rid, request_id="ra", playback_id=pid, status="ready")))
+            await b.send(json.dumps(dict(type="READY", room_id=rid, request_id="rb", playback_id=pid, status="ready")))
+            # Both receive scheduled/playing transition within 1.4s (faster than legacy 1.5s)
+            async with asyncio.timeout(2.0):
+                while True:
+                    msg = await self.read(a)
+                    if msg["type"] == "STATE" and msg["state"]["playing"]:
+                        break
+            # Chat idempotency & REJECT request_id echo
+            await b.send(json.dumps(dict(type="CHAT", room_id=rid, request_id="c1", client_id="cli-1", text="hi")))
+            await b.send(json.dumps(dict(type="CHAT", room_id=rid, request_id="c1-retry", client_id="cli-1", text="hi")))
+            async with asyncio.timeout(2.0):
+                while True:
+                    msg = await self.read(b)
+                    if msg["type"] == "STATE" and msg.get("request_id") == "c1-retry":
+                        chats = [e for e in msg["state"]["events"] if e["kind"] == "CHAT"]
+                        self.assertEqual(len(chats), 1)
+                        self.assertEqual(chats[0]["client_id"], "cli-1")
+                        break
+            # Stale NEXT returns REJECT with echoed request_id
+            await b.send(json.dumps(dict(type="NEXT", room_id=rid, request_id="stale-req", revision=0)))
+            async with asyncio.timeout(2.0):
+                while True:
+                    msg = await self.read(b)
+                    if msg["type"] == "REJECT":
+                        self.assertEqual(msg["code"], "STALE")
+                        self.assertEqual(msg.get("request_id"), "stale-req")
+                        break
+            await a.send(json.dumps(dict(type="CLOSE", room_id=rid, request_id="end")))
+            async with asyncio.timeout(2.0):
+                while (await self.read(a))["type"] != "LEFT":
+                    pass
+
+    async def test_mixed_web_and_android_waiting_participation_over_ws(self):
+        """Scenario J: Web (with Origin) + Android (no Origin) mixed room WAITING standby/active sync."""
+        self.enterContext(patch.object(self.service, "_catalog", lambda ids: {i: 120000 for i in ids}))
+        async with self.client(origin=ORIGIN) as web_host, self.client(origin=None) as android_peer:
+            await self.authorized(web_host, "alice")
+            await self.authorized(android_peer, "bob")
+            # Initial empty room (WAITING with non-empty playback_id)
+            await web_host.send(json.dumps(dict(type="CREATE", songs=[], preset="shared", supports_ready=True)))
+            st0 = (await self.read(web_host))["state"]
+            rid = st0["room_id"]
+            self.assertEqual(st0["playback_phase"], "WAITING")
+            self.assertTrue(st0["playback_id"])
+            await web_host.send(json.dumps(dict(type="INVITE", room_id=rid, request_id="inv-m")))
+            invite = (await self.read(web_host))["invite"]
+            await android_peer.send(json.dumps(dict(type="JOIN", room_id=rid, invite=invite, supports_ready=True)))
+            st_a = (await self.read(web_host))["state"]
+            st_b = (await self.read(android_peer))["state"]
+            wait_pid = st_b["playback_id"]
+
+            # Android peer (user_id=8) goes standby during WAITING -> Web host observes bob='away'
+            await android_peer.send(json.dumps(dict(type="READY", room_id=rid, request_id="b-sb",
+                                                    playback_id=wait_pid, status="standby")))
+            async with asyncio.timeout(2.0):
+                while True:
+                    st = (await self.read(web_host))["state"]
+                    bob = next(m for m in st["members"] if m["user_id"] == 8)
+                    if bob["ready_state"] == "away":
+                        break
+
+            # Android peer resumes active during WAITING -> Web host observes bob='online'
+            await android_peer.send(json.dumps(dict(type="READY", room_id=rid, request_id="b-ac",
+                                                    playback_id=wait_pid, status="active")))
+            async with asyncio.timeout(2.0):
+                while True:
+                    st = (await self.read(web_host))["state"]
+                    bob = next(m for m in st["members"] if m["user_id"] == 8)
+                    if bob["ready_state"] == "online":
+                        break
+
+            # Web host adds track -> BOTH Web and Android counted as participants (2), unified start waits for both
+            await web_host.send(json.dumps(dict(type="ADD", room_id=rid, request_id="add-m", song_id=1)))
+            async with asyncio.timeout(2.0):
+                while True:
+                    st = (await self.read(web_host))["state"]
+                    if st["playback_phase"] == "PREPARING" and st["song_id"] == 1:
+                        self.assertEqual(st["prepare"]["participant_count"], 2)
+                        track_pid = st["playback_id"]
+                        break
+            await web_host.send(json.dumps(dict(type="READY", room_id=rid, request_id="w-rdy",
+                                                playback_id=track_pid, status="ready")))
+            await android_peer.send(json.dumps(dict(type="READY", room_id=rid, request_id="a-rdy",
+                                                    playback_id=track_pid, status="ready")))
+            async with asyncio.timeout(2.0):
+                while True:
+                    msg = await self.read(web_host)
+                    if msg["type"] == "STATE" and msg["state"]["playback_phase"] == "SCHEDULED":
+                        self.assertEqual(msg["state"]["prepare"]["ready_count"], 2)
+                        break
+            await web_host.send(json.dumps(dict(type="CLOSE", room_id=rid, request_id="cls-m")))
+            async with asyncio.timeout(2.0):
+                while (await self.read(web_host))["type"] != "LEFT":
+                    pass
 
 
 if __name__ == "__main__":
