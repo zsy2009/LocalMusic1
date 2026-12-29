@@ -114,6 +114,7 @@ final class AccountScreen {
         if (activity.isAdmin()) {
             LinearLayout manage = section(panel, "管理");
             row(manage, "用户管理", "", pages::users);
+            row(manage, "云端音频缓存", "一起听 · 热门歌曲", pages::cloudCache);
             row(manage, "封禁记录", "", () -> pages.bans(true));
             row(manage, "同步曲库", "", () -> ui.dialog("同步曲库").setMessage("开始扫描服务器上的音乐文件？")
                     .setPositiveButton("开始", (dialog, which) -> activity.syncLibrary())

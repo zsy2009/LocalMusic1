@@ -3623,10 +3623,44 @@ async function loadAdminUsers() {
 }
 
 // Admin panel button
+async function loadCloudCache(pause) {
+    const status = document.getElementById("edge-status");
+    const button = document.getElementById("edge-toggle");
+    const bar = document.getElementById("edge-capacity");
+    if (!status || button.disabled) return;
+    button.disabled = true;
+    const gib = bytes => ((bytes || 0) / 1073741824).toFixed(2) + " GiB";
+    try {
+        const update = typeof pause === "boolean";
+        const response = await fetch(API_BASE + "/api/admin/cloud-cache" + (update ? "?paused=" + pause : ""),
+            { headers: authHeaders(), cache: "no-store", method: update ? "POST" : "GET" });
+        if (!response.ok) throw Error();
+        const d = await response.json();
+        const state = !d.online ? "节点离线，播放自动回源" : d.paused ? "已暂停" : d.active ? "预取中" : "运行中";
+        status.textContent = [
+            state + " · 一起听下一首优先，空闲时缓存热门原音质歌曲",
+            "已缓存 " + d.cached + " 首 · 待完成 " + d.queued + " 首",
+            gib(d.used) + " / " + gib(d.limit) + " · 磁盘剩余 " + gib(d.free),
+            "本次运行命中 " + d.hits + " 次 · 未命中 " + d.misses + " 次",
+            "预取流量 " + gib(d.pulled) + " · 异常 " + (d.errors || 0) + " 次"
+        ].join("\n");
+        bar.hidden = !d.limit;
+        bar.max = d.limit || 1;
+        bar.value = d.used || 0;
+        button.textContent = d.paused ? "恢复缓存" : "暂停缓存";
+        button.hidden = false;
+        button.onclick = () => loadCloudCache(!d.paused);
+    } catch {
+        button.hidden = bar.hidden = true;
+        status.textContent = "无法获取缓存状态，请刷新重试。";
+    } finally { button.disabled = false; }
+}
+document.getElementById("edge-refresh")?.addEventListener("click", () => loadCloudCache());
 adminPanelBtn.addEventListener("click", (e) => {
     e.stopPropagation();
     if (!adminModal.hidden) return closeModal(adminModal);
     if (!openModal(adminModal)) return;
+    loadCloudCache();
     closeModal(profileModal);
     closeModal(announcementModal);
     loadAdminUsers();

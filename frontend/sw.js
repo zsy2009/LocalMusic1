@@ -1,4 +1,4 @@
-const CACHE_NAME = 'musiccloud-v2.2.6';
+const CACHE_NAME = 'musiccloud-v2.2.7';
 const ASSETS = [];
 
 self.addEventListener('install', (e) => {

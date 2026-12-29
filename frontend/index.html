@@ -429,6 +429,15 @@
         <div class="modal-card admin-card">
             <h2>&#128737;&#65039; 锦衣卫管理</h2>
             <button id="admin-android-btn" class="btn-primary" type="button">安卓开通</button>
+            <section class="admin-section" aria-label="云端音频缓存">
+                <div class="admin-section-header">
+                    <h3>云端音频缓存</h3>
+                    <button id="edge-refresh" class="btn-secondary btn-sm" type="button">刷新</button>
+                </div>
+                <p id="edge-status" class="admin-note" role="status" style="white-space:pre-line"></p>
+                <progress id="edge-capacity" style="width:100%;accent-color:var(--accent)" hidden></progress>
+                <button id="edge-toggle" class="btn-secondary btn-sm" type="button" hidden></button>
+            </section>
 
             <section class="admin-section">
                 <h3 id="admin-create-title">创建用户</h3>
@@ -892,7 +901,7 @@
             var legacy = document.documentElement.classList.contains('android-login') && chromium && Number(chromium[1]) < 93;
             var scripts = legacy ? ['webview-compat.js?v=226'] : [
                 'android-theme.js?v=1', 'native-playback.js?v=1', 'cover-cache.js?v=3',
-                'app.js?v=226', 'android-admin.js?v=session-ui-1', 'android-ui.js?v=lyric-motion-1'
+                'app.js?v=227', 'android-admin.js?v=session-ui-1', 'android-ui.js?v=lyric-motion-1'
             ];
             var scriptIndex = 0;
 

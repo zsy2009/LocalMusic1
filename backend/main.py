@@ -1,4 +1,5 @@
 import os
+import asyncio
 import sys
 import subprocess
 import uuid
@@ -60,6 +61,9 @@ from lyrics import LRC_DIR, folder_lyrics, get_or_fetch_lyrics
 from lyric_translation import LyricsChanged, translation_info
 from public_proxy import PublicProxyHeaders
 from together import Together
+from together.prefetch import PreviewCache
+from edge_cache import Edge
+from fastapi.responses import Response
 from scanner import scan_and_sync
 from song_collections import MEMBERSHIP_ORDER, add_collection_columns, lock_collection, mutate_collection
 from auth import (
@@ -100,10 +104,29 @@ async def lifespan(application: FastAPI):
         scheduler.add_job(scan_and_sync, "cron", day_of_week="sun", hour=3, minute=0)
         scheduler.start()
         print("Background scheduler started — music library scan runs every Sunday 3:00 AM")
-    yield
-    # Shutdown
-    if scheduler is not None:
-        scheduler.shutdown()
+    preview_task = None
+    worker = asyncio.create_task(edge.run(application.state.together.hub)) if edge.secret else None
+    try:
+        root = os.getenv("MUSICCLOUD_TOGETHER_PREVIEW_DIR")
+        if root:
+            try:
+                cache = PreviewCache(_song_audio_path, root)
+            except OSError as exc:
+                print(f"Together preview disabled ({type(exc).__name__})")
+            else:
+                application.state.preview = cache
+                preview_task = asyncio.create_task(cache.run(application.state.together.hub))
+        yield
+    finally:
+        application.state.preview = None
+        if worker:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+        if preview_task:
+            preview_task.cancel()
+            await asyncio.gather(preview_task, return_exceptions=True)
+        if scheduler is not None:
+            scheduler.shutdown()
 
 app = FastAPI(title="MusicCloud API", version="1.0.0", lifespan=lifespan)
 
@@ -798,6 +821,7 @@ async def abuse_ip_ban_middleware(request: Request, call_next):
     return await call_next(request)
 
 android_state = os.getenv("MUSICCLOUD_ANDROID_STATE")
+edge = Edge(android_state, get_db_connection)
 app.add_middleware(PublicProxyHeaders, secret_file=Path(android_state) / "relay-token" if android_state else None)
 
 # ── Auth header extractor ──────────────────────────────────────────
@@ -3918,10 +3942,21 @@ def stream_song(
     # ── Parse Range header ─────────────────────────────────────────
     range_header = request.headers.get("range")
 
+    if quality == "original" and (not range_header or re.fullmatch(r"bytes=(?:\d+-\d*|-\d+)", range_header)):
+        location = edge.hit(request, song_id, file_path, file_stat)
+        if location:
+            return Response(headers={"X-Accel-Redirect": location}, media_type=mime_type)
+
+    def open_audio():
+        preview = getattr(app.state, "preview", None)
+        if preview is not None and quality == "original":
+            return preview.open_audio(song_id, file_path, file_stat)
+        return open(file_path, "rb")
+
     if not range_header:
         # ── No Range → 200 OK, stream full file ────────────────────
         def full_file_iterator():
-            with open(file_path, "rb") as f:
+            with open_audio() as f:
                 while True:
                     data = f.read(DEFAULT_RANGE_CHUNK)
                     if not data:
@@ -3959,7 +3994,7 @@ def stream_song(
 
     # ── Byte‑range generator ───────────────────────────────────────
     def range_file_iterator():
-        with open(file_path, "rb") as f:
+        with open_audio() as f:
             f.seek(start)
             remaining = chunk_length
             while remaining > 0:
@@ -3993,6 +4028,38 @@ def stream_song(
 app.include_router(android_router(get_current_user, require_admin))
 app.state.together = Together(get_db_connection, fetch_active_ban, load_auth_user, decode_token)
 app.include_router(app.state.together.router)
+
+
+@app.post("/_mc_pull/plan", include_in_schema=False)
+async def edge_plan(request: Request):
+    edge.check(request)
+    return edge.report(await request.json())
+
+
+@app.get("/_mc_pull/audio/{key}", include_in_schema=False)
+def edge_audio(key: str, request: Request):
+    edge.check(request)
+    return edge.download(key)
+
+
+@app.get("/api/admin/cloud-cache")
+def cache_status(user: dict = Depends(get_current_user)):
+    require_admin(user)
+    return JSONResponse(edge.status(), headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/admin/cloud-cache")
+def cache_control(paused: bool, user: dict = Depends(get_current_user)):
+    require_admin(user)
+    if not edge.pause_file:
+        raise HTTPException(503, "请使用公网管理入口")
+    with edge.lock:
+        if paused:
+            edge.pause_file.touch()
+        else:
+            edge.pause_file.unlink(missing_ok=True)
+        edge.paused = paused
+    return edge.status()
 
 
 @app.get("/api/together/config")

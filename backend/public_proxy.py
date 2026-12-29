@@ -53,7 +53,7 @@ class PublicProxyHeaders:
             await deny("Invalid client address", 400)
             return
 
-        forwarded_scope = {**scope, "client": (client_ip, 0), "headers": [
+        forwarded_scope = {**scope, "mc_proxy": True, "client": (client_ip, 0), "headers": [
             (name, value) for name, value in scope["headers"] if name != b"x-musiccloud-proxy-token"
         ]}
         await self.app(forwarded_scope, receive, send)

@@ -147,6 +147,35 @@ final class AppPages {
         }, result -> activity.assetsChanged(song, result))).setNegativeButton(android.R.string.cancel, null).show();
     }
 
+    private static String gib(long bytes) {
+        return String.format(java.util.Locale.ROOT, "%.2f GiB", bytes / 1073741824.0);
+    }
+
+    void cloudCache() {
+        String path = "/api/admin/cloud-cache";
+        activity.request(owner -> api.get(owner, path), data -> {
+            boolean paused = data.optBoolean("paused");
+            boolean online = data.optBoolean("online");
+            String state = online ? (paused ? "已暂停" : "运行中") : "节点离线，播放自动回源";
+            String message = state + "\n一起听下一首优先，空闲时缓存热门原音质歌曲"
+                    + "\n\n缓存  " + data.optInt("cached") + " 首  ·  " + gib(data.optLong("used"))
+                    + " / " + gib(data.optLong("limit"))
+                    + "\n磁盘剩余  " + gib(data.optLong("free"))
+                    + "\n待完成  " + data.optInt("queued") + " 首"
+                    + (data.optInt("active") > 0 ? "  ·  正在传输" : "")
+                    + "\n\n本次服务运行期间\n命中请求  " + data.optLong("hits")
+                    + "  ·  未命中  " + data.optLong("misses")
+                    + "\n预取流量  " + gib(data.optLong("pulled"))
+                    + "  ·  异常  " + data.optInt("errors") + " 次";
+            ui.dialog("云端音频缓存").setMessage(message)
+                    .setPositiveButton("刷新", (d, i) -> cloudCache())
+                    .setNeutralButton(paused ? "恢复缓存" : "暂停缓存", (d, i) ->
+                            activity.request(owner -> api.post(owner, path + "?paused=" + !paused, json()),
+                                    ignored -> cloudCache()))
+                    .setNegativeButton("关闭", null).show();
+        });
+    }
+
     void users() {
         activity.request(owner -> api.list(owner, "/api/admin/users"), items -> {
             List<JSONObject> entries = objects(items);

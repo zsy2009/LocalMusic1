@@ -242,6 +242,55 @@ class TogetherTests(unittest.IsolatedAsyncioTestCase):
                     pass
             self.assertNotIn(rid, self.service.hub.rooms)
 
+    async def test_edge_requires_auth_and_trusted_proxy(self):
+        from edge_cache import Edge, key_for
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        source = root / "sample.flac"
+        source.write_bytes(bytes(range(256)))
+        edge = Edge(os.environ["MUSICCLOUD_ANDROID_STATE"], None)
+        key = key_for(1, source, source.stat())
+        edge.report({"ready": [key]})
+        with (patch.object(main, "_song_audio_path", return_value=source),
+              patch.object(main, "edge", edge),
+              patch.object(main, "fetch_active_ban", return_value=None)):
+            async with httpx.AsyncClient(base_url=f"http://{self.host}", trust_env=False) as client:
+                headers = {**HEADERS, "X-MC-Edge": "1", "Range": "bytes=3-8"}
+                url = "/api/stream/1"
+                self.assertEqual((await client.get(url, headers=headers)).status_code, 401)
+                self.assertEqual((await client.get("/api/admin/cloud-cache")).status_code, 401)
+                self.assertEqual((await client.post("/_mc_pull/plan")).status_code, 404)
+                with patch.object(main, "get_user_from_query_token", return_value={}):
+                    response = await client.get(url, headers=headers)
+                    self.assertEqual(response.headers["x-accel-redirect"], "/_mc_audio/" + key)
+                    direct = await client.get(url, headers={"X-MC-Edge": "1"})
+                    self.assertEqual(direct.content, source.read_bytes())
+                    edge.paused = True
+                    self.assertEqual((await client.get(url, headers=headers)).content, bytes(range(3, 9)))
+
+    async def test_preview_range_hit_and_fallback(self):
+        import threading
+        from together.prefetch import PreviewCache
+        root = self.enterContext(tempfile.TemporaryDirectory())
+        source = Path(root) / "fixture.flac"
+        source.write_bytes(bytes(range(256)))
+        cache = PreviewCache(lambda sid: source, root)
+        self.addCleanup(cache.directory.cleanup)
+        cache.fill(1, threading.Event())
+        with (patch.object(main.app.state, "preview", cache, create=True),
+              patch.object(main, "_song_audio_path", return_value=source),
+              patch.object(main, "get_user_from_query_token", return_value={}) as auth_check,
+              patch.object(main, "fetch_active_ban", return_value=None)):
+            async with httpx.AsyncClient(trust_env=False) as client:
+                url = f"http://{self.host}/api/stream/1"
+                with self.assertLogs("together.prefetch", level="INFO") as records:
+                    result = await client.get(url, headers={"Range": "bytes=25-42"})
+                self.assertIn("preview hit", records.output[0])
+                auth_check.assert_called_once()
+                self.assertEqual(result.status_code, 206)
+                self.assertEqual(result.content, bytes(range(25, 43)))
+                cache.entries[1][1].unlink()
+                self.assertEqual((await client.get(url)).content, source.read_bytes())
+
     async def test_actual_audio_range_and_transcode(self):
         import audio_quality
         from together.service import measured_duration
