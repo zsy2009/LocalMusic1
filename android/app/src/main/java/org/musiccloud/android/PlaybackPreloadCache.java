@@ -42,6 +42,10 @@ final class PlaybackPreloadCache implements AutoCloseable {
 
     private static final long MAX_DISK_CACHE_BYTES = 24L * 1024L * 1024L;
 
+    private Context context;
+    private SongDownloadStore downloads;
+    interface SourceListener { void opened(long owner, Uri uri, String localQuality); }
+    SourceListener sourceListener = (owner, uri, quality) -> { };
     private final Cache cache;
     private final boolean ownsCache;
     private final DataSource.Factory upstreamFactory;
@@ -64,6 +68,8 @@ final class PlaybackPreloadCache implements AutoCloseable {
 
     PlaybackPreloadCache(Context context, DataSource.Factory upstream) {
         this(createDiskCache(context), true, upstream);
+        this.context = context.getApplicationContext();
+        downloads = SongDownloadStore.get(context);
     }
 
     PlaybackPreloadCache(Cache cache, boolean ownsCache, DataSource.Factory upstream) {
@@ -84,7 +90,8 @@ final class PlaybackPreloadCache implements AutoCloseable {
                 new StandaloneDatabaseProvider(context.getApplicationContext()));
     }
 
-    DataSource.Factory mediaDataSourceFactory() { return playbackFactory; }
+    DataSource.Factory mediaDataSourceFactory() { return downloads == null ? playbackFactory :
+            () -> new DownloadDataSource(context, downloads, accountId, playbackFactory, sourceListener); }
 
     void setAccountId(long uid) {
         long previous = accountId.getAndSet(Math.max(0L, uid));
@@ -177,6 +184,12 @@ final class PlaybackPreloadCache implements AutoCloseable {
             BooleanSupplier isCancelled = () -> closed || cancelFlag.get()
                     || accountId.get() != expectedUid || activeTaskId != taskId;
             if (isCancelled.getAsBoolean()) return;
+            if (downloads != null) {
+                try {
+                    // Keep activeKey until a different track is requested or preload is cancelled.
+                    if (downloads.best(expectedUid, Long.parseLong(songId)) != null) return;
+                } catch (RuntimeException unavailable) { /* Continue with normal preload. */ }
+            }
             DataSpec spec = new DataSpec.Builder()
                     .setUri(uri)
                     .setPosition(0L)

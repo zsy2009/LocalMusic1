@@ -108,6 +108,10 @@ public final class SongDownloadService extends Service {
             try {
                 if (!valid() || !store.pending(user, item.id())) continue;
                 SongDestination folder = SongDestination.read(this, user);
+                if (!folder.available(this)) {
+                    message("外置 SD 卡未连接或不可写。请插卡或更改下载位置后继续。");
+                    return;
+                }
                 update(transfer, item.title(), 0, -1);
                 try (var response = api.downloadSong(account, item.song(), item.quality(), transfer::track)) {
                     if (response.code() != 200 || response.body() == null) throw new IOException("未收到完整歌曲。");
@@ -115,7 +119,7 @@ public final class SongDownloadService extends Service {
                         if (!valid() || transfer.cancelled) throw new InterruptedIOException();
                         update(transfer, item.title(), bytes, total);
                     });
-                    store.finish(user, item.id(), SongDownloadStore.DONE, saved.path(), saved.bytes());
+                    store.completed(user, item, saved, response.header("X-MusicCloud-Quality", item.quality()));
                 }
             } catch (Exception failure) {
                 if (!valid() || transfer.cancelled) continue;

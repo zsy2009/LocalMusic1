@@ -38,7 +38,7 @@ final class AccountScreen {
     private CharSequence[] qualityLabels;
     private final MaterialSwitch visualizer;
     private final TextView motionSummary;
-    private final TextView coverLocation;
+    private final TextView storageLocation;
     private final TextView weather;
     private final TextView ip;
     private boolean updating;
@@ -104,8 +104,7 @@ final class AccountScreen {
             refreshMotionSummary();
         });
         refreshMotionSummary();
-        coverLocation = row(preferences, "封面缓存", activity.coverSettings.location(), activity.coverSettings::open);
-        row(preferences, "下载管理", "歌曲下载进度、记录与保存目录", activity.downloads::open);
+        storageLocation = row(preferences, "下载与缓存", activity.downloads.locations(), activity.downloads::storage);
         row(preferences, activity.getString(R.string.update_channel), BuildConfig.VERSION_NAME + BuildConfig.RELEASE_SUFFIX, activity::openAppUpdates);
         weather = row(preferences, "天气地区", "", () -> new RegionPicker(activity).show());
         ip = row(preferences, "公网 IP", "", this::showIpDetails);
@@ -142,7 +141,7 @@ final class AccountScreen {
         return group;
     }
 
-    void refreshCacheLocation() { detail(coverLocation, activity.coverSettings.location()); }
+    void refreshCacheLocation() { detail(storageLocation, activity.downloads.locations()); }
 
     private TextView row(LinearLayout group, String title, String subtitle, Runnable action) {
         LinearLayout line = ui.row();

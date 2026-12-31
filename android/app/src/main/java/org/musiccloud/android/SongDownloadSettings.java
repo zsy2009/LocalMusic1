@@ -21,6 +21,7 @@ import androidx.core.content.ContextCompat;
 
 import com.google.android.material.progressindicator.LinearProgressIndicator;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
@@ -37,6 +38,11 @@ final class SongDownloadSettings {
     private Runnable afterPermission;
     private long pickingFor;
     private Panel panel;
+    private AlertDialog overview;
+    private TextView musicPlace, coverPlace;
+    private Runnable refreshUsage;
+    private int usageRequest;
+    private String legacyCard;
 
     SongDownloadSettings(MainActivity activity) {
         this.activity = activity;
@@ -58,6 +64,22 @@ final class SongDownloadSettings {
     private long user() { return activity.profile == null ? 0 : activity.profile.optLong("UserID"); }
     private SongDestination folder() { return SongDestination.read(activity, user()); }
 
+    String locations() {
+        return "音乐 · " + folder().device() + "    封面 · " + activity.coverSettings.location();
+    }
+
+    void refreshLocations() {
+        SongDestination destination = folder();
+        if (panel != null) panel.path.setText(destination.label());
+        if (overview == null) return;
+        String path = destination.label();
+        if (destination.tree().isEmpty()) path = "手机存储/" + path;
+        if (!destination.available(activity)) path += "（未连接或不可写）";
+        musicPlace.setText(path);
+        coverPlace.setText(activity.coverSettings.location());
+        if (refreshUsage != null) refreshUsage.run();
+    }
+
     void readIntent(Intent intent) {
         if (intent != null && intent.getBooleanExtra(SongDownloadService.OPEN, false)) {
             intent.removeExtra(SongDownloadService.OPEN);
@@ -70,7 +92,7 @@ final class SongDownloadSettings {
         long owner = user();
         ui.dialog("批量下载 " + songs.size() + " 首歌曲")
                 .setMessage("音质 · " + AudioQuality.UNKNOWN.label(quality) + "\n保存到 · " + folder().label()
-                        + "\n\n同一音质的排队任务会自动跳过。")
+                        + "\n\n已下载原声或正在排队的歌曲会自动跳过。")
                 .setPositiveButton("开始下载", (d, which) -> {
                     if (owner == user()) enqueue(songs, quality, accepted);
                 }).setNegativeButton(android.R.string.cancel, null).show();
@@ -86,7 +108,7 @@ final class SongDownloadSettings {
         withPermission(() -> activity.request(account -> store.enqueue(owner, songs, quality), added -> {
             accepted.run();
             if (added > 0) activity.notify("已加入下载队列 " + added + " 首，可在「我的」查看");
-            else { activity.notify("歌曲已在下载队列中"); open(); return; }
+            else { activity.notify("歌曲已下载或正在排队"); open(); return; }
             start(owner);
         }));
     }
@@ -116,28 +138,242 @@ final class SongDownloadSettings {
     }
 
     void close() {
+        if (overview != null) overview.dismiss();
         if (panel != null) panel.dialog.dismiss();
         panel = null;
         pickingFor = 0;
         afterPermission = null;
     }
 
+    private String size(long bytes) { return Formatter.formatFileSize(activity, bytes); }
+
+    private record Storage(Usage music, CoverCache.Summary covers) { }
+
+    private TextView placeRow(LinearLayout form, String label, Runnable change) {
+        LinearLayout line = ui.row();
+        line.setMinimumHeight(ui.dp(56));
+        LinearLayout labels = ui.column();
+        labels.addView(ui.text(label, 15, R.color.music_on_surface));
+        TextView value = ui.text("", 13, R.color.music_primary);
+        NativeViews.truncate(value, 2);
+        ui.add(labels, value, 2);
+        line.addView(labels, new LinearLayout.LayoutParams(0, WRAP, 1));
+        line.addView(ui.text("更改 ›", 14, R.color.music_primary));
+        ui.clickable(line, change);
+        ui.add(form, line, 10);
+        return value;
+    }
+
+    void storage() {
+        long owner = user();
+        if (owner == 0 || overview != null) return;
+        LinearLayout form = ui.form();
+        TextView total = ui.text("正在统计…", 22, R.color.music_on_surface);
+        TextView info = ui.text("当前账号的本地音乐与设备封面缓存", 13, R.color.music_on_variant);
+        form.addView(total);
+        ui.add(form, info, 4);
+        musicPlace = placeRow(form, "音乐下载位置", this::changeFolder);
+        TextView music = ui.textButton("正在统计本地音乐…", () -> {});
+        music.setEnabled(false);
+        ui.add(form, music, 2);
+        ui.add(form, ui.textButton("下载队列与记录", () -> {
+            overview.dismiss();
+            open();
+        }), 0);
+        coverPlace = placeRow(form, "封面缓存位置", activity.coverSettings::chooseStorage);
+        TextView covers = ui.textButton("管理封面缓存", () -> {
+            overview.dismiss();
+            activity.coverSettings.open();
+        });
+        ui.add(form, covers, 2);
+        ui.add(form, ui.text("更改下载位置只影响新任务和未开始的任务。切换封面位置会迁移可读取的封面。", 12, R.color.music_on_variant), 8);
+        AlertDialog dialog = ui.dialog("下载与缓存").setView(ui.scroll(form)).setPositiveButton("关闭", null).show();
+        overview = dialog;
+        dialog.setOnDismissListener(ignored -> {
+            if (overview == dialog) {
+                overview = null;
+                musicPlace = coverPlace = null;
+                refreshUsage = null;
+            }
+        });
+        refreshUsage = () -> loadUsage(dialog, owner, total, info, music, covers);
+        refreshLocations();
+    }
+
+    private void loadUsage(AlertDialog dialog, long owner, TextView total, TextView info, TextView music, TextView covers) {
+        int request = ++usageRequest;
+        activity.request(account -> {
+            CoverCache.Summary summary = null;
+            try { summary = activity.api.coverCache().summary(); }
+            catch (java.io.IOException ignored) { }
+            return new Storage(store.usage(owner, 0), summary);
+        }, data -> {
+            if (request != usageRequest || !dialog.isShowing() || owner != user()) return;
+            Usage usage = data.music();
+            var cache = data.covers();
+            total.setText(size(usage.bytes() + (cache == null ? 0 : cache.bytes())));
+            String detail = cache == null ? "仅统计当前账号的本地音乐，封面缓存暂不可用" : "当前账号的本地音乐与设备封面缓存";
+            if (usage.unavailable() > 0) detail += "\n" + usage.unavailable() + " 个文件缺失或不可读，未计入";
+            info.setText(detail);
+            music.setText("本地音乐 · " + usage.files().size() + " 个 · " + size(usage.bytes()) + "  ›");
+            music.setEnabled(!usage.files().isEmpty());
+            music.setOnClickListener(v -> {
+                dialog.dismiss();
+                pickFiles(owner, usage.files(), true);
+            });
+            covers.setText("封面缓存 · " + (cache == null ? "暂不可用" : size(cache.bytes())) + "  ›");
+
+        }, error -> {
+            if (request == usageRequest && dialog.isShowing()) total.setText("无法统计存储占用");
+        });
+    }
+
+    void removeLocal(long song) { removeLocal(song, null); }
+
+    private void removeLocal(long song, Item history) {
+        long owner = user();
+        if (owner == 0) return;
+        activity.request(account -> store.usage(owner, song), usage -> {
+            if (owner != user()) return;
+            List<AudioFile> files = usage.files();
+            if (history != null) files.removeIf(file -> file.downloadId() != history.id()
+                    && !(file.downloadId() == 0 && !file.path().isEmpty() && history.detail().endsWith("/" + file.path())
+                    && history.bytes() == file.local().bytes() && history.quality().equals(file.local().quality())));
+            if (files.isEmpty()) activity.notify("本地文件已移除或无法访问");
+            else if (files.size() == 1) confirmDelete(owner, files, false, null);
+            else pickFiles(owner, files, false);
+        });
+    }
+
+    private void pickFiles(long owner, List<AudioFile> files, boolean overview) {
+        CharSequence[] labels = new CharSequence[files.size()];
+        for (int i = 0; i < files.size(); i++) {
+            AudioFile file = files.get(i);
+            int split = file.path().lastIndexOf('/');
+            String name = file.path().isEmpty() ? "歌曲 #" + file.song() : file.path().substring(split + 1);
+            String folder = split < 0 ? "" : "\n" + file.path().substring(0, split);
+            labels[i] = name + "\n" + size(file.local().bytes()) + " · "
+                    + AudioQuality.UNKNOWN.label(file.local().quality()) + folder;
+        }
+        boolean[] checked = new boolean[files.size()];
+        AlertDialog picker = ui.dialog("本地音乐").setMultiChoiceItems(labels, checked, null)
+                .setNegativeButton("取消", null).setNeutralButton("全选", null).setPositiveButton("删除", null).show();
+        var list = picker.getListView();
+        var all = picker.getButton(AlertDialog.BUTTON_NEUTRAL);
+        var delete = picker.getButton(AlertDialog.BUTTON_POSITIVE);
+        delete.setTextColor(ui.color(R.color.music_error));
+        delete.setEnabled(false);
+        Runnable update = () -> {
+            int count = list.getCheckedItemCount();
+            all.setText(count == files.size() ? "取消全选" : "全选");
+            delete.setEnabled(count > 0);
+            delete.setText(count == 0 ? "删除" : "删除 (" + count + ")");
+        };
+        list.setOnItemClickListener((parent, row, position, id) -> {
+            checked[position] = list.isItemChecked(position);
+            update.run();
+        });
+        all.setOnClickListener(v -> {
+            boolean select = list.getCheckedItemCount() != files.size();
+            java.util.Arrays.fill(checked, select);
+            for (int i = 0; i < files.size(); i++) list.setItemChecked(i, select);
+            update.run();
+        });
+        delete.setOnClickListener(v -> {
+            List<AudioFile> selected = new ArrayList<>();
+            for (int i = 0; i < checked.length; i++) if (checked[i]) selected.add(files.get(i));
+            if (!selected.isEmpty()) confirmDelete(owner, selected, overview, picker);
+        });
+    }
+
+    private void confirmDelete(long owner, List<AudioFile> selected, boolean overview, AlertDialog picker) {
+        long bytes = selected.stream().mapToLong(file -> file.local().bytes()).sum();
+        String target = selected.size() == 1 ? selected.get(0).path() : "已选择 " + selected.size() + " 个文件";
+        var confirm = ui.dialog("删除本地音乐？")
+                .setMessage(target + "\n预计释放 " + size(bytes)
+                        + "。文件将从设备删除，无法撤销。云端曲库、收藏和歌单不受影响。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("删除文件", (d, which) -> {
+                    if (owner != user()) return;
+                    if (picker != null) picker.dismiss();
+                    if (selected.size() > 1) activity.notify("正在删除 " + selected.size() + " 个文件…");
+                    activity.request(account -> {
+                        long freed = 0;
+                        int deleted = 0;
+                        for (AudioFile file : selected) {
+                            if (activity.api.activeAccount() != account || Thread.currentThread().isInterrupted()) break;
+                            if (store.deleteFile(owner, file)) {
+                                freed += file.local().bytes();
+                                deleted++;
+                            }
+                        }
+                        int failed = selected.size() - deleted;
+                        return "已删除 " + deleted + " 个文件，释放 " + size(freed)
+                                + (failed == 0 ? "" : "，" + failed + " 个未删除，请检查文件或目录权限");
+                    }, message -> {
+                        activity.notify(message);
+                        if (overview && owner == user()) storage();
+                    });
+                }).show();
+        confirm.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(ui.color(R.color.music_error));
+    }
+
     private void changeFolder() {
         SongDestination current = folder();
-        ui.dialog("下载目录").setMessage("当前目录 · " + current.label()
-                        + "\n\n新目录对尚未开始的任务生效，已下载的歌曲会保留在原处。")
-                .setPositiveButton("选择文件夹", (d, which) -> {
-                    pickingFor = user();
-                    try { choose.launch(current.tree().isEmpty() ? null : Uri.parse(current.tree())); }
-                    catch (ActivityNotFoundException unavailable) { activity.notify("系统文件选择器不可用。"); }
-                })
-                .setNeutralButton("恢复默认", (d, which) -> setFolder(new SongDestination("")))
-                .setNegativeButton(android.R.string.cancel, null).show();
+        String[] places = {"手机存储", "外置 SD 卡", "自选文件夹"};
+        int selected = current.isCard() || (android.os.Build.VERSION.SDK_INT < 29
+                && current.usesCard()) ? 1 : current.custom() ? 2 : 0;
+        ui.dialog("音乐下载位置").setSingleChoiceItems(places, selected, (dialog, index) -> {
+            dialog.dismiss();
+            if (index == 0) setFolder(new SongDestination(""));
+            else if (index == 1) chooseCard();
+            else pickFolder(current.custom() ? Uri.parse(current.tree()) : null, null);
+        }).setNegativeButton(android.R.string.cancel, null).show();
+    }
+
+    private void chooseCard() {
+        List<String> volumes = SongDestination.cards(activity);
+        if (volumes.isEmpty()) {
+            activity.notify("未检测到可写的外置 SD 卡，已保留原下载位置。");
+            return;
+        }
+        if (volumes.size() == 1) useCard(volumes.get(0));
+        else ui.dialog("选择外置 SD 卡").setItems(volumes.toArray(new String[0]),
+                (dialog, index) -> useCard(volumes.get(index))).setNegativeButton(android.R.string.cancel, null).show();
+    }
+
+    private void useCard(String volume) {
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            setFolder(SongDestination.card(volume));
+        } else {
+            activity.notify("请在外置 SD 卡上选择音乐保存目录。");
+            pickFolder(DocumentsContract.buildDocumentUri("com.android.externalstorage.documents",
+                    volume.toUpperCase(java.util.Locale.ROOT) + ":"), volume);
+        }
+    }
+
+    private void pickFolder(Uri initial, String card) {
+        pickingFor = user();
+        legacyCard = card;
+        try { choose.launch(initial); }
+        catch (ActivityNotFoundException unavailable) {
+            pickingFor = 0;
+            legacyCard = null;
+            activity.notify("系统文件选择器不可用。");
+        }
     }
 
     private void picked(Uri uri) {
-        if (uri == null || user() == 0 || user() != pickingFor || !DocumentsContract.isTreeUri(uri)) return;
+        String expected = legacyCard;
+        long owner = pickingFor;
         pickingFor = 0;
+        legacyCard = null;
+        if (uri == null || user() == 0 || user() != owner || !DocumentsContract.isTreeUri(uri)) return;
+        if (expected != null && (!"com.android.externalstorage.documents".equals(uri.getAuthority())
+                || !DocumentsContract.getTreeDocumentId(uri).regionMatches(true, 0, expected + ":", 0, expected.length() + 1))) {
+            activity.notify("未选择指定的 SD 卡，已保留原下载位置。");
+            return;
+        }
         try {
             activity.getContentResolver().takePersistableUriPermission(uri,
                     Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
@@ -150,7 +386,7 @@ final class SongDownloadSettings {
     private void setFolder(SongDestination next) {
         if (user() == 0) return;
         next.save(activity, user());
-        if (panel != null) panel.path.setText(next.label());
+        activity.storageChanged();
         activity.notify("下载目录已设为 " + next.label());
     }
 
@@ -181,7 +417,10 @@ final class SongDownloadSettings {
             directory.setMinimumHeight(ui.dp(56));
             ui.clickable(directory, SongDownloadSettings.this::changeFolder);
             form.addView(directory);
-            ui.add(form, summary, 8);
+            LinearLayout stats = ui.row();
+            stats.addView(summary, new LinearLayout.LayoutParams(0, WRAP, 1));
+            stats.addView(ui.textButton("下载与缓存", SongDownloadSettings.this::storage));
+            ui.add(form, stats, 4);
             LinearLayout buttons = ui.row();
             buttons.addView(pause, new LinearLayout.LayoutParams(0, WRAP, 1));
             buttons.addView(retry, new LinearLayout.LayoutParams(0, WRAP, 1));
@@ -274,6 +513,7 @@ final class SongDownloadSettings {
                     }, removed -> { });
                 });
             }
+            if (item.state() == DONE) prompt.setPositiveButton("删除本地文件", (d, which) -> removeLocal(item.song(), item));
             if (item.state() == FAILED) prompt.setPositiveButton("重试", (d, which) -> retry(item.id()));
             prompt.show();
         }

@@ -117,6 +117,14 @@ final class NativePlayer implements AutoCloseable {
                 ? data.getString(PlaybackService.QUALITY, "") : "";
     }
 
+    boolean localAudio() {
+        if (controller == null) return false;
+        MediaItem track = controller.getCurrentMediaItem();
+        Bundle data = controller.getSessionExtras();
+        return track != null && track.mediaId.equals(data.getString(PlaybackService.MEDIA_ID))
+                && data.getBoolean(PlaybackService.LOCAL_AUDIO);
+    }
+
     boolean qualityAutoAdjusted() {
         if (controller == null) return false;
         MediaItem track = controller.getCurrentMediaItem();

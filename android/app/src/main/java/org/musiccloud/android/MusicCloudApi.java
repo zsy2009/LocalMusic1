@@ -117,6 +117,12 @@ final class MusicCloudApi {
         notifyAccount();
     }
 
+    void identify(Account owner, long id) {
+        if (account != owner || owner.userId == id) return;
+        owner.userId = id;
+        notifyAccount();
+    }
+
     private void notifyAccount() {
         for (Runnable listener : accountListeners) listener.run();
     }

@@ -391,13 +391,40 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         updateRhythmSampling();
     }
 
+    private int downloadScan;
+
+    private void refreshDownloads() {
+        if (library == null || account == null || !shown) return;
+        var store = SongDownloadStore.get(this);
+        int scan = ++downloadScan;
+        var changes = new java.util.HashMap<Long, Boolean>();
+        store.onCacheChange = (owner, song, cached) -> main.post(() -> {
+            if (scan != downloadScan || account == null || owner != account.userId || library == null) return;
+            changes.put(song, cached);
+            library.downloadChanged(song, cached);
+        });
+        request(owner -> store.cachedSongs(owner.userId), ids -> {
+            if (scan != downloadScan || library == null) return;
+            changes.forEach((song, cached) -> {
+                if (cached) ids.add(song);
+                else ids.remove(song);
+            });
+            changes.clear();
+            library.downloads(ids);
+        }, ignored -> { });
+    }
+
     @Override protected void onResume() {
         super.onResume();
         updates.resume();
+        if (settings != null) storageChanged();
+        refreshDownloads();
     }
 
     @Override protected void onPause() {
+        ++downloadScan;
         updates.pause();
+        SongDownloadStore.get(this).onCacheChange = null;
         super.onPause();
     }
 
@@ -513,7 +540,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
                     connecting = false;
                     if (isDestroyed() || owner != api.activeAccount()) return;
                     account = owner;
-                    account.userId = user.optLong("UserID");
+                    api.identify(owner, user.optLong("UserID"));
                     profile = user;
                     showHome();
                     downloads.readIntent(getIntent());
@@ -556,6 +583,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         extras = new AppPages(this);
         settings = new AccountScreen(this, extras);
         library = new LibraryScreen(ui, covers, this, this::refreshVisible);
+        refreshDownloads();
         playback = new PlaybackScreen(ui, covers, this);
         playback.showLyrics(lyricsOpen);
         home = ui.column();
@@ -954,7 +982,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
             for (var song : library.visibleSongs()) {
                 if (selectedSongs.contains(song.id())) chosen.add(song);
             }
-            downloads.confirm(chosen, preferredQuality(), () -> {
+            downloads.confirm(chosen, "original", () -> {
                 if (selectionRevision != revision) return;
                 clearSelection();
                 library.selection(false, selectedSongs, batchBusy, -1);
@@ -1144,7 +1172,10 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
             if (p.can("manage")) action(menu, "一起听 · 下一首插播", () -> requestTogetherSong(p, song, "PLAY_NEXT"));
             if (p.can("skip")) action(menu, "一起听 · 立即插播", () -> requestTogetherSong(p, song, "PLAY"));
         }
-        action(menu, "下载歌曲", () -> downloads.single(song, preferredQuality()));
+        action(menu, "下载歌曲", () -> downloads.single(song, "original"));
+        if (library != null && library.downloaded(song.id())) {
+            action(menu, "删除本地文件", () -> downloads.removeLocal(song.id()));
+        }
         action(menu, liked.containsKey(song.id()) ? "取消喜欢" : "喜欢", () -> toggleFavorite(song));
         action(menu, "加入歌单", () -> extras.addToPlaylist(song));
         action(menu, "歌曲信息", () -> extras.songInfo(song));
@@ -1473,6 +1504,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
             return;
         }
         String soundLabel = quality.isEmpty() ? ""
+                : player.localAudio() ? "本地 · " + qualityInfo.label(quality)
                 : autoAdjusted ? shortQualityTier(quality) + " · 智能调整" : qualityInfo.label(quality);
         if (together != null) {
             boolean scheduled = together.scheduled();
@@ -1637,9 +1669,10 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
             if (player.controller() != null) player.controller().setVolume(muted ? 0f : 1f);
             updateRhythmSampling();
         });
-        String currentQuality = player.quality();
-        String downloadQuality = currentQuality.isEmpty() ? preferredQuality() : currentQuality;
-        action(menu, "下载歌曲", () -> downloads.single(song, downloadQuality));
+        action(menu, "下载歌曲", () -> downloads.single(song, "original"));
+        if (library != null && library.downloaded(song.id())) {
+            action(menu, "删除本地文件", () -> downloads.removeLocal(song.id()));
+        }
         action(menu, "歌曲信息", () -> extras.songInfo(song));
         if (isAdmin()) action(menu, "自定义封面和歌词", () -> extras.customAssets(song));
         menu.show();
@@ -1656,6 +1689,12 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
 
     void loadAudioQuality(boolean showDialog) {
         if (current == null) return;
+        if (showDialog && player.localAudio()) {
+            ui.dialog("本地播放").setMessage(qualityInfo.label(player.quality())
+                    + "\n正在使用已下载的最高音质，网络音质设置不影响本地播放。")
+                    .setPositiveButton(android.R.string.ok, null).show();
+            return;
+        }
         if (qualityInfo != AudioQuality.UNKNOWN) {
             if (showDialog) showTrackQuality();
             return;
@@ -1954,7 +1993,12 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
     void coversChanged() {
         if (library != null) library.reloadCovers();
         if (playback != null) playback.reloadCovers();
+        storageChanged();
+    }
+
+    void storageChanged() {
         if (settings != null) settings.refreshCacheLocation();
+        downloads.refreshLocations();
     }
 
     <T> void request(Work<T> work, Consumer<T> success) { request(work, success, this::notify); }

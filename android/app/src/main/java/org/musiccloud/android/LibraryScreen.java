@@ -358,6 +358,22 @@ final class LibraryScreen {
 
     void animateNavigation(boolean forward) { navigationOffset = forward ? 12 : -12; }
 
+    private Set<Long> downloaded = new java.util.HashSet<>();
+
+    boolean downloaded(long song) { return downloaded.contains(song); }
+
+    void downloads(Set<Long> ids) {
+        if (downloaded.equals(ids)) return;
+        downloaded = ids;
+        adapter.notifyItemRangeChanged(0, adapter.getItemCount(), SongAdapter.SELECTION);
+    }
+
+    void downloadChanged(long id, boolean cached) {
+        if (!(cached ? downloaded.add(id) : downloaded.remove(id))) return;
+        int index = adapter.songPosition(id);
+        if (index != RecyclerView.NO_POSITION) adapter.notifyItemChanged(index, SongAdapter.SELECTION);
+    }
+
     void reloadCovers() { adapter.notifyItemRangeChanged(0, adapter.getItemCount()); }
 
     List<MusicCatalog.Song> visibleSongs() {
@@ -523,7 +539,6 @@ final class LibraryScreen {
             holder.name.setText(row.title);
             holder.name.setTypeface(null, row.current ? Typeface.BOLD : Typeface.NORMAL);
             holder.subtitle.setText(row.subtitle);
-            holder.subtitle.setVisibility(row.subtitle.isEmpty() ? View.GONE : View.VISIBLE);
             holder.itemView.setLongClickable(row.song != null);
             holder.favorite.setVisibility(row.favorite ? View.VISIBLE : View.GONE);
             holder.more.setContentDescription(row.title + " · 更多操作");
@@ -538,6 +553,10 @@ final class LibraryScreen {
         }
 
         private void bindSelection(RowHolder holder, Row row) {
+            boolean cached = row.song != null && downloaded.contains(row.song.id());
+            holder.subtitle.setCompoundDrawablesRelative(cached ? holder.downloadIcon : null, null, null, null);
+            holder.subtitle.setContentDescription(cached ? "已下载 · " + row.subtitle : null);
+            holder.subtitle.setVisibility(cached || !row.subtitle.isEmpty() ? View.VISIBLE : View.GONE);
             boolean choosing = selecting && row.song != null;
             boolean checked = choosing && selected.contains(row.song.id());
             boolean highlight = choosing ? checked : row.current;
@@ -553,15 +572,21 @@ final class LibraryScreen {
         @Override public void onViewRecycled(RowHolder holder) { covers.cancel(holder.cover); }
     }
 
-    private static final class RowHolder extends RecyclerView.ViewHolder {
+    private final class RowHolder extends RecyclerView.ViewHolder {
         final ImageView cover;
         final TextView name;
         final TextView subtitle;
+        final android.graphics.drawable.Drawable downloadIcon;
         final ImageView favorite;
         final ImageButton more;
         final CheckBox check;
         RowHolder(View item, ImageView cover, TextView name, TextView subtitle, ImageView favorite, ImageButton more, CheckBox check) {
             super(item);
+            downloadIcon = ui.context.getDrawable(R.drawable.ic_downloaded).mutate();
+            downloadIcon.setTint(ui.color(R.color.music_primary));
+            downloadIcon.setAlpha(205);
+            downloadIcon.setBounds(0, 0, ui.dp(14), ui.dp(14));
+            subtitle.setCompoundDrawablePadding(ui.dp(4));
             this.cover = cover;
             this.name = name;
             this.subtitle = subtitle;

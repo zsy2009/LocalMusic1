@@ -120,6 +120,107 @@ public class SongDownloadTest {
         }
     }
 
+    @Test @Config(sdk = 26)
+    public void upgradeLinksOnlyMatchingLegacyFiles() throws Exception {
+        var saved = new SongDestination("").write(context, TRACK, ResponseBody.create(AUDIO, FLAC), (b,n) -> {});
+        try (var old = new SongDownloadStore(context)) {
+            old.enqueue(12, List.of(song(1), song(2)), "high");
+            old.finish(12, old.next(12).id(), DONE, saved.path(), saved.bytes());
+            old.finish(12, old.next(12).id(), DONE, saved.path() + ".missing", saved.bytes());
+            old.getWritableDatabase().execSQL("DROP TABLE audio_files");
+            old.getWritableDatabase().setVersion(1);
+        }
+        try (var store = new SongDownloadStore(context)) {
+            assertEquals(2, store.items(12).size());
+            assertEquals(saved.uri(), store.best(12, 1).uri());
+            assertNull(store.best(12, 2));
+        }
+    }
+
+    @Test public void localPlaybackUsesBestFileAcrossRestartsAndSeeks() throws Exception {
+        File original = File.createTempFile("source", ".flac", context.getCacheDir());
+        File low = File.createTempFile("medium", ".mp3", context.getCacheDir());
+        Files.write(original.toPath(), new byte[]{11,22,33,44});
+        Files.write(low.toPath(), new byte[]{55,66});
+        try (var store = new SongDownloadStore(context)) {
+            store.enqueue(10, List.of(song(5)), "original");
+            store.completed(10, store.next(10), new SongDestination.Saved("a", 4, Uri.fromFile(original)), "original");
+            store.enqueue(10, List.of(song(5)), "high");
+            store.completed(10, store.next(10), new SongDestination.Saved("b", 2, Uri.fromFile(low)), "high");
+            assertEquals(2, store.clearCompleted(10));
+        }
+        try (var store = new SongDownloadStore(context)) {
+            assertNull(store.best(11, 5));
+            assertEquals(java.util.Set.of(5L), store.cachedSongs(10));
+            assertEquals(0, store.enqueue(10, List.of(song(5)), "original"));
+            List<String> opened = new ArrayList<>();
+            var source = new DownloadDataSource(context, store, new java.util.concurrent.atomic.AtomicLong(10),
+                    () -> { throw new AssertionError("network requested"); }, (owner, uri, quality) -> opened.add(quality));
+            var spec = new androidx.media3.datasource.DataSpec(PlaybackTransport.streamUri("5", "standard"));
+            assertEquals(4, source.open(spec));
+            source.close();
+            assertEquals(2, source.open(spec.subrange(2)));
+            byte[] result = new byte[2];
+            assertEquals(2, source.read(result, 0, 2));
+            assertArrayEquals(new byte[]{33,44}, result);
+            source.close();
+            assertEquals(List.of("original", "original"), opened);
+            Files.write(original.toPath(), new byte[]{1});
+            assertEquals("high", store.best(10, 5).quality());
+            assertTrue(low.delete());
+            assertTrue(store.cachedSongs(10).isEmpty());
+            var fallback = new DownloadDataSource(context, store, new java.util.concurrent.atomic.AtomicLong(10),
+                    () -> new androidx.media3.datasource.ByteArrayDataSource(new byte[]{7,8,9}),
+                    (owner, uri, quality) -> assertNull(quality));
+            assertEquals(3, fallback.open(spec));
+            fallback.close();
+            assertEquals(1, store.enqueue(10, List.of(song(5)), "original"));
+        }
+    }
+
+    @Test public void sdMusicUsesSelectedVolumeWithoutChangingCoverLocation() throws Exception {
+        var manager = shadowOf(context.getSystemService(android.os.storage.StorageManager.class));
+        manager.resetStorageVolumeList();
+        var volume = new org.robolectric.shadows.StorageVolumeBuilder("public:1", context.getCacheDir(),
+                "SD", android.os.Process.myUserHandle(), Environment.MEDIA_MOUNTED)
+                .setFsUuid("ABCD-1234").setIsRemovable(true).setIsPrimary(false).setIsEmulated(false).build();
+        manager.addStorageVolume(volume);
+        assertEquals(List.of("abcd-1234"), SongDestination.cards(context));
+        var card = SongDestination.card("abcd-1234");
+        var covers = new CoverCache(context);
+        card.save(context, 42);
+        assertEquals(card, SongDestination.read(context, 42));
+        assertFalse(SongDestination.read(context, 43).isCard());
+        assertFalse(covers.usesCard());
+        assertEquals("外置 SD 卡", card.device());
+        var resolver = registerDownloads();
+        resolver.collection = MediaStore.Downloads.getContentUri("abcd-1234");
+        var saved = card.write(context, TRACK, ResponseBody.create(AUDIO, FLAC), (b,n) -> {});
+        assertEquals("Download/MusicCloudDL/", resolver.created.getAsString(MediaStore.MediaColumns.RELATIVE_PATH));
+        assertTrue(resolver.published);
+        assertTrue(SongDestination.deleteAudio(context, saved.uri()));
+        manager.resetStorageVolumeList();
+        assertFalse(card.available(context));
+        assertThrows(FileNotFoundException.class, () -> card.write(context, TRACK,
+                ResponseBody.create(AUDIO, FLAC), (b,n) -> {}));
+        assertEquals(1, resolver.writes);
+        assertEquals(card, SongDestination.read(context, 42));
+    }
+
+    @Test public void missingCardLeavesQueuePendingWithoutRequestingAudio() throws Exception {
+        login(19);
+        var store = SongDownloadStore.get(context);
+        SongDestination.card("ffff-0000").save(context, 19);
+        store.enqueue(19, List.of(song(5)), "original");
+        var controller = Robolectric.buildService(SongDownloadService.class).create();
+        try {
+            controller.get().onStartCommand(new Intent().putExtra("user", 19L), 0, 1);
+            await(() -> String.valueOf(org.robolectric.shadows.ShadowToast.getTextOfLatestToast()).contains("外置 SD 卡"));
+            assertEquals(5, store.next(19).song());
+            assertTrue(store.cachedSongs(19).isEmpty());
+        } finally { controller.destroy(); }
+    }
+
     @Test public void foldersAreAccountScopedAndNamesSafe() {
         var original = SongDestination.read(context, 1);
         assertEquals("下载/MusicCloudDL", original.label());
@@ -164,6 +265,19 @@ public class SongDownloadTest {
         assertEquals(1, (int) resolver.created.getAsInteger(MediaStore.MediaColumns.IS_PENDING));
         assertEquals("下载/MusicCloudDL/雨_夜 - 乐队 (1).flac", saved.path());
         assertEquals(AUDIO.length, saved.bytes());
+        try (var store = new SongDownloadStore(context)) {
+            store.enqueue(7, List.of(song(1)), "original");
+            store.completed(7, store.next(7), saved, "original");
+            var source = new DownloadDataSource(context, store, new java.util.concurrent.atomic.AtomicLong(7),
+                    () -> { throw new AssertionError("unexpected network"); },
+                    (owner, uri, quality) -> assertEquals("original", quality));
+            assertEquals(AUDIO.length, source.open(new androidx.media3.datasource.DataSpec(
+                    PlaybackTransport.streamUri("1", "standard"))));
+            byte[] first = new byte[1];
+            assertEquals(1, source.read(first, 0, 1));
+            assertEquals(45, first[0]);
+            source.close();
+        }
         assertArrayEquals(AUDIO, Files.readAllBytes(resolver.file.toPath()));
         assertEquals(Long.valueOf(AUDIO.length), progress.get(progress.size() - 1));
         assertThrows(InterruptedIOException.class, () -> folder.write(context, TRACK,
@@ -172,6 +286,81 @@ public class SongDownloadTest {
         assertFalse(resolver.published);
         assertThrows(IOException.class, () -> folder.write(context, TRACK,
                 ResponseBody.create(AUDIO, MediaType.get("text/html")), (b, n) -> {}));
+    }
+
+    @Test public void cleanupRequiresMatchingAccountAndUnchangedFile() throws Exception {
+        var resolver = registerDownloads();
+        var saved = new SongDestination("").write(context, TRACK, ResponseBody.create(AUDIO, FLAC), (b,n) -> {});
+        try (var store = new SongDownloadStore(context)) {
+            store.enqueue(4, List.of(song(1)), "original");
+            store.completed(4, store.next(4), saved, "original");
+            assertEquals(AUDIO.length, store.usage(4, 0).bytes());
+            assertEquals(0, store.usage(5, 0).bytes());
+            var file = store.usage(4, 1).files().get(0);
+            assertFalse(store.deleteFile(5, file));
+            Files.write(resolver.file.toPath(), new byte[]{1,2});
+            assertFalse(store.deleteFile(4, file));
+            assertTrue(resolver.file.exists());
+            assertEquals(1, store.usage(4, 0).unavailable());
+            Files.write(resolver.file.toPath(), AUDIO);
+            assertTrue(store.deleteFile(4, file));
+            assertFalse(resolver.file.exists());
+            assertTrue(store.items(4).isEmpty());
+            assertNull(store.best(4, 1));
+            assertFalse(store.deleteFile(4, file));
+        }
+    }
+
+    @Test @Config(sdk = 26)
+    public void storagePickerConfirmsAndOnlyDeletesSelectedDownloads() throws Exception {
+        shadowOf((android.app.Application) context).grantPermissions(context.getPackageName() + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION");
+        assign(UpdateDownloadService.class, null, "progress", new UpdateDownloadService.Progress(null, 0));
+        try (var controller = Robolectric.buildActivity(MainActivity.class).setup()) {
+            MainActivity activity = controller.get();
+            var owner = login(55);
+            assign(MainActivity.class, activity, "account", owner);
+            activity.profile = MusicCloudApi.json("UserID", 55);
+            var store = SongDownloadStore.get(context);
+            var folder = new SongDestination("");
+            var large = folder.write(context, TRACK, ResponseBody.create(AUDIO, FLAC), (b,n) -> {});
+            var small = folder.write(context, TRACK, ResponseBody.create(new byte[]{1,2}, FLAC), (b,n) -> {});
+            var unrelated = folder.write(context, TRACK, ResponseBody.create(new byte[]{3,4}, FLAC), (b,n) -> {});
+            store.enqueue(55, List.of(song(1)), "original");
+            store.completed(55, store.next(55), large, "original");
+            store.enqueue(55, List.of(song(1)), "high");
+            store.completed(55, store.next(55), small, "high");
+            store.clearCompleted(55);
+            activity.downloads.storage();
+            var overview = (AlertDialog) ShadowDialog.getLatestDialog();
+            ArrayList<android.view.View> matches = new ArrayList<>();
+            await(() -> {
+                matches.clear();
+                overview.getWindow().getDecorView().findViewsWithText(matches, "本地音乐 · 2 个",
+                        android.view.View.FIND_VIEWS_WITH_TEXT);
+                return !matches.isEmpty();
+            });
+            matches.get(0).performClick();
+            var picker = (AlertDialog) ShadowDialog.getLatestDialog();
+            var list = picker.getListView();
+            var delete = picker.getButton(AlertDialog.BUTTON_POSITIVE);
+            assertFalse(delete.isEnabled());
+            picker.getButton(AlertDialog.BUTTON_NEUTRAL).performClick();
+            assertEquals(2, list.getCheckedItemCount());
+            list.performItemClick(list.getChildAt(1), 1, 1);
+            assertEquals(1, list.getCheckedItemCount());
+            delete.performClick();
+            ((AlertDialog) ShadowDialog.getLatestDialog()).getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+            assertEquals(2, store.usage(55, 0).files().size());
+            delete.performClick();
+            ((AlertDialog) ShadowDialog.getLatestDialog()).getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            await(() -> store.usage(55, 0).bytes() == 2);
+            assertFalse(new File(large.uri().getPath()).exists());
+            assertTrue(new File(unrelated.uri().getPath()).exists());
+            assertEquals("high", store.best(55, 1).quality());
+            assign(MainActivity.class, activity, "account", null);
+        } finally {
+            assign(UpdateDownloadService.class, null, "progress", null);
+        }
     }
 
     private TestDownloads registerDownloads() {
@@ -235,6 +424,7 @@ public class SongDownloadTest {
             assertEquals(4, store.next(92).song());
             assertEquals(FAILED, store.items(91).get(0).state());
             assertEquals(2, store.clearCompleted(91));
+            assertEquals("lossless", store.best(91, 1).quality());
             assertArrayEquals(AUDIO, Files.readAllBytes(downloads.file.toPath()));
         } finally {
             controller.destroy();
@@ -280,6 +470,33 @@ public class SongDownloadTest {
             assertEquals(2, store.clearCompleted(62));
             assertEquals(2, downloads.writes);
         } finally { second.destroy(); }
+    }
+
+    @Test @SuppressWarnings({"unchecked", "rawtypes"})
+    public void downloadedBadgeClearsWhenRowIsReused() throws Exception {
+        assign(UpdateDownloadService.class, null, "progress", new UpdateDownloadService.Progress(null, 0));
+        try (var controller = Robolectric.buildActivity(MainActivity.class).setup()) {
+            MainActivity activity = controller.get();
+            var library = new LibraryScreen(activity.ui, activity.covers, activity, () -> {});
+            library.show("歌曲", "", LibraryScreen.Group.SONGS, false, false, false, false, false,
+                    List.of(LibraryScreen.Row.song(song(1), false, false, 0),
+                            LibraryScreen.Row.song(song(2), false, false, 0)), "", false, false, true);
+            library.downloadChanged(1, true);
+            var field = LibraryScreen.class.getDeclaredField("adapter");
+            field.setAccessible(true);
+            var adapter = (androidx.recyclerview.widget.RecyclerView.Adapter) field.get(library);
+            var holder = adapter.createViewHolder(new android.widget.FrameLayout(activity), 0);
+            adapter.onBindViewHolder(holder, 0);
+            var labels = (android.view.ViewGroup) ((android.view.ViewGroup) holder.itemView).getChildAt(1);
+            var subtitle = (android.widget.TextView) labels.getChildAt(1);
+            assertNotNull(subtitle.getCompoundDrawablesRelative()[0]);
+            assertTrue(subtitle.getContentDescription().toString().contains("已下载"));
+            adapter.onBindViewHolder(holder, 1);
+            assertNull(subtitle.getCompoundDrawablesRelative()[0]);
+            assertNull(subtitle.getContentDescription());
+        } finally {
+            assign(UpdateDownloadService.class, null, "progress", null);
+        }
     }
 
     @Test @Config(qualifiers = "w320dp-h480dp-hdpi")
@@ -351,12 +568,22 @@ public class SongDownloadTest {
                 ResponseBody.create(AUDIO, FLAC), (b,n) -> { throw new InterruptedIOException(); }));
         assertFalse(storage.file.exists());
         assertArrayEquals(AUDIO, Files.readAllBytes(completed.toPath()));
+        storage.file = completed;
+        assertEquals("audio/flac", context.getContentResolver().getType(saved.uri()));
+        assertEquals(storage.name, SongDestination.displayName(context, saved.uri()));
+        try (var store = new SongDownloadStore(context)) {
+            store.enqueue(7, List.of(song(1)), "original");
+            store.completed(7, store.next(7), saved, "original");
+            assertTrue(store.deleteFile(7, store.usage(7, 0).files().get(0)));
+            assertFalse(completed.exists());
+        }
     }
 
     public static final class TestFolder extends android.provider.DocumentsProvider {
         File file;
         String name;
         @Override public boolean onCreate() { return true; }
+        @Override public String getDocumentType(String documentId) { return "audio/flac"; }
         @Override public boolean isChildDocument(String parent, String child) { return child.startsWith(parent + "/"); }
         @Override public String createDocument(String directory, String mime, String label) {
             assertEquals("primary:Music/Test", directory);
@@ -368,12 +595,19 @@ public class SongDownloadTest {
         }
         @Override public ParcelFileDescriptor openDocument(String id, String mode, android.os.CancellationSignal signal)
                 throws FileNotFoundException {
-            return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_WRITE_ONLY);
+            return ParcelFileDescriptor.open(file, mode.equals("r") ? ParcelFileDescriptor.MODE_READ_ONLY : ParcelFileDescriptor.MODE_WRITE_ONLY);
         }
         @Override public void deleteDocument(String id) { assertTrue(file.delete()); }
         @Override public Cursor queryDocument(String id, String[] projection) {
             MatrixCursor cursor = new MatrixCursor(projection);
-            cursor.addRow(new Object[]{name});
+            MatrixCursor.RowBuilder row = cursor.newRow();
+            for (String column : projection) row.add(switch (column) {
+                case "_display_name" -> name;
+                case "mime_type" -> "audio/flac";
+                case "document_id" -> id;
+                case "flags" -> DocumentsContract.Document.FLAG_SUPPORTS_DELETE;
+                default -> null;
+            });
             return cursor;
         }
         @Override public Cursor queryRoots(String[] columns) { return null; }
@@ -381,13 +615,14 @@ public class SongDownloadTest {
     }
 
     public static final class TestDownloads extends ContentProvider {
+        Uri collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
         ContentValues created;
         int writes;
         boolean published;
         File file;
         @Override public boolean onCreate() { return true; }
         @Override public Uri insert(Uri uri, ContentValues values) {
-            assertEquals(MediaStore.Downloads.EXTERNAL_CONTENT_URI, uri);
+            assertEquals(collection, uri);
             writes++;
             created = new ContentValues(values);
             published = false;
@@ -396,7 +631,7 @@ public class SongDownloadTest {
             return Uri.withAppendedPath(uri, "1");
         }
         @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
-            return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_WRITE_ONLY);
+            return ParcelFileDescriptor.open(file, mode.equals("r") ? ParcelFileDescriptor.MODE_READ_ONLY : ParcelFileDescriptor.MODE_WRITE_ONLY);
         }
         @Override public Cursor query(Uri uri, String[] columns, String where, String[] args, String order) {
             MatrixCursor cursor = new MatrixCursor(columns);

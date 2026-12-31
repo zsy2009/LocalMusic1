@@ -124,7 +124,9 @@ final class CoverCacheSettings implements AutoCloseable {
         }
     }
 
-    private void chooseStorage() {
+    void chooseStorage() {
+        if (download != null) { download.show(); return; }
+        if (progress != null) return;
         closeManagement();
         String[] places = { "手机存储", "外置 SD 卡" };
         ui.dialog("封面缓存位置").setSingleChoiceItems(places, cache.usesCard() ? 1 : 0, (dialog, index) -> {

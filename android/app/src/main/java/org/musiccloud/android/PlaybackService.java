@@ -63,6 +63,8 @@ public final class PlaybackService extends MediaSessionService {
     static final String SPECTRUM_LEVELS = "levels";
     static final String MEDIA_ID = "mediaId";
     static final String QUALITY = "quality";
+    static final String LOCAL_AUDIO = "localAudio";
+    private final Map<Uri, String> localQualities = new HashMap<>();
     static final String QUALITY_AUTO_ADJUSTED = "qualityAutoAdjusted";
     private static final List<String> QUALITIES = Arrays.asList("original", "hires", "lossless", "high", "standard");
     // The activity and this service share the same process and main looper.
@@ -158,6 +160,12 @@ public final class PlaybackService extends MediaSessionService {
             if (session != null) adaptiveQuality.recordTransferSample(bytes, elapsedMs);
         }));
         preloadCache = new PlaybackPreloadCache(this, transport);
+        preloadCache.sourceListener = (owner, uri, quality) -> main.post(() -> {
+            if (session == null || account == null || owner != account.userId) return;
+            if (quality == null) localQualities.remove(uri);
+            else localQualities.put(uri, quality);
+            updateQuality();
+        });
         artwork = new PlaybackArtwork(getCacheDir(), transport);
         DefaultRenderersFactory renderers = new DefaultRenderersFactory(this) {
             @Override protected AudioSink buildAudioSink(Context context, boolean floatOutput, boolean trackParams) {
@@ -475,7 +483,7 @@ public final class PlaybackService extends MediaSessionService {
                 && !cm.isActiveNetworkMetered();
     }
 
-    private static String songIdFromStreamUri(Uri uri) {
+    static String songIdFromStreamUri(Uri uri) {
         if (uri == null || uri.getPath() == null) return "";
         String path = uri.getPath();
         String prefix = "/api/stream/";
@@ -551,7 +559,7 @@ public final class PlaybackService extends MediaSessionService {
         boolean tryingToPlay = together.active()
                 ? (together.wantsAuthoritativePlayback() && !gate.hasLocalInterruptionOrPause())
                 : player.getPlayWhenReady();
-        if (tryingToPlay) {
+        if (tryingToPlay && !isLocal(current)) {
             String curQuality = requestedQuality(current);
             String downgrade = adaptiveQuality.evaluateDowngrade(current.mediaId, curQuality,
                     availableQualitiesFor(current.mediaId), sourceBitrateFor(current.mediaId),
@@ -671,7 +679,12 @@ public final class PlaybackService extends MediaSessionService {
 
     private void syncAccount() {
         MusicCloudApi.Account next = api.activeAccount();
-        if (session == null || account == next) return;
+        if (session == null) return;
+        // The profile can arrive after a running service has received the login event.
+        if (account == next) {
+            if (next != null) preloadCache.setAccountId(next.userId);
+            return;
+        }
         gate.onAccountChanged();
         personalWantsPlay = false;
         player.pause();
@@ -683,6 +696,7 @@ public final class PlaybackService extends MediaSessionService {
         preloadCache.setAccountId(next == null ? 0L : next.userId);
         adaptiveQuality.resetForSession();
         observedQualities.clear();
+        localQualities.clear();
         songQualityCache.clear();
         loadingSongQuality.clear();
         lastPlayed = "";
@@ -726,7 +740,7 @@ public final class PlaybackService extends MediaSessionService {
 
     private void switchQualityPreservingState(String quality, long targetPositionMs, boolean autoAdjusted) {
         MediaItem item = player.getCurrentMediaItem();
-        if (item == null || requestedQuality(item).equals(quality)) return;
+        if (item == null || isLocal(item) || requestedQuality(item).equals(quality)) return;
         boolean savedStats = reportedStats;
         int index = player.getCurrentMediaItemIndex();
         boolean shouldKeepPlaying = together.active()
@@ -789,17 +803,25 @@ public final class PlaybackService extends MediaSessionService {
         return QUALITIES.contains(value) ? value : "original";
     }
 
+    private boolean isLocal(MediaItem item) {
+        return item.localConfiguration != null && localQualities.containsKey(item.localConfiguration.uri);
+    }
+
     private void updateQuality() {
         MediaItem current = player.getCurrentMediaItem();
         Bundle extras = new Bundle();
         if (current != null && current.localConfiguration != null) {
             extras.putString(MEDIA_ID, current.mediaId);
-            extras.putString(QUALITY, observedQualities.getOrDefault(current.localConfiguration.uri, requestedQuality(current)));
-            extras.putBoolean(QUALITY_AUTO_ADJUSTED, adaptiveQuality.isAutoAdjusted());
+            Uri uri = current.localConfiguration.uri;
+            boolean local = isLocal(current);
+            extras.putBoolean(LOCAL_AUDIO, local);
+            extras.putString(QUALITY, local ? localQualities.get(uri) : observedQualities.getOrDefault(uri, requestedQuality(current)));
+            extras.putBoolean(QUALITY_AUTO_ADJUSTED, !local && adaptiveQuality.isAutoAdjusted());
         }
         Bundle old = session.getSessionExtras();
         if (!old.getString(MEDIA_ID, "").equals(extras.getString(MEDIA_ID, ""))
                 || !old.getString(QUALITY, "").equals(extras.getString(QUALITY, ""))
+                || old.getBoolean(LOCAL_AUDIO) != extras.getBoolean(LOCAL_AUDIO)
                 || old.getBoolean(QUALITY_AUTO_ADJUSTED, false) != extras.getBoolean(QUALITY_AUTO_ADJUSTED, false)) {
             session.setSessionExtras(extras);
         }
