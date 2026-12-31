@@ -7,7 +7,12 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.os.Handler;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -39,10 +44,87 @@ public final class SongDownloadService extends Service {
     private volatile Transfer current;
     private volatile boolean stopped;
     private Notification.Builder notification;
+    private final Set<Long> granted = ConcurrentHashMap.newKeySet();
+    private final Object signal = new Object();
+    private volatile String waiting = "";
+    // Foreground activity only. Background requests are surfaced through the notification.
+    static java.util.function.LongConsumer consentPrompt;
+    private boolean onFreeWifi;
+    private ConnectivityManager connectivity;
+    private final ConnectivityManager.NetworkCallback changes = new ConnectivityManager.NetworkCallback() {
+        @Override public void onAvailable(Network network) { refreshRoute(); }
+        @Override public void onLost(Network network) { refreshRoute(); }
+        @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) { refreshRoute(); }
+    };
+
+    static void policyChanged(long owner) {
+        var service = running;
+        if (service == null || owner != service.user) return;
+        service.granted.clear();
+        service.refreshRoute();
+    }
+
+    static String waiting(long owner) {
+        var service = running;
+        return service != null && service.user == owner && service.valid() ? service.waiting : "";
+    }
+
+    private static final String CONSENT = "等待 Wi-Fi 或本次授权";
+
+    static boolean needsConsent(long owner) { return CONSENT.equals(waiting(owner)); }
+
+    static void queueChanged(long owner) {
+        var service = running;
+        if (service != null && service.user == owner) service.wake();
+    }
+
+    private void wake() {
+        synchronized (signal) { signal.notifyAll(); }
+    }
+
+    private void refreshRoute() {
+        Transfer transfer = current;
+        if (transfer != null && !transfer.saving && !permitted(transfer)) transfer.cancel();
+        wake();
+    }
+
+    private boolean permitted(Transfer transfer) {
+        DownloadNetwork.Route now = DownloadNetwork.current(this);
+        return transfer.network.equals(now.network())
+                && now.allowed(DownloadNetwork.read(this, user), granted.contains(transfer.id));
+    }
+
+    private void waitForNetwork(DownloadNetwork.Route blocked, SongDownloadStore.Item item) {
+        String text = blocked.network() == null ? "等待网络连接" :
+                DownloadNetwork.read(this, user) == DownloadNetwork.ASK ? CONSENT : "等待非计费 Wi-Fi";
+        boolean prompt = onFreeWifi && CONSENT.equals(text);
+        if (prompt) onFreeWifi = false;
+        waiting = text;
+        main.post(() -> {
+            if (!valid() || !waiting.equals(text)) return;
+            if (prompt && consentPrompt != null) consentPrompt.accept(user);
+            var info = notification.setContentTitle(text).setContentText("点击查看下载队列")
+                    .setProgress(0, 0, false).build();
+            getSystemService(NotificationManager.class).notify(NOTICE, info);
+        });
+        if (!store.pending(user, item.id())) { waiting = ""; return; }
+        synchronized (signal) {
+            if (valid() && DownloadNetwork.current(this).equals(blocked)
+                    && !blocked.allowed(DownloadNetwork.read(this, user), granted.contains(item.id()))) {
+                try { signal.wait(30000); }
+                catch (InterruptedException stop) { stopped = true; }
+            }
+        }
+        waiting = "";
+    }
 
     static void start(Context context, long user) {
+        start(context, user, new long[0]);
+    }
+
+    static void start(Context context, long user, long[] once) {
         ContextCompat.startForegroundService(context, new Intent(context, SongDownloadService.class)
-                .putExtra("user", user));
+                .putExtra("user", user).putExtra("once", once));
     }
 
     static void pause(Context context) {
@@ -69,6 +151,9 @@ public final class SongDownloadService extends Service {
         account = api.activeAccount();
         api.watchAccount(sessionChanged);
         store = SongDownloadStore.get(this);
+        connectivity = getSystemService(ConnectivityManager.class);
+        connectivity.registerDefaultNetworkCallback(changes, main);
+        refreshRoute();
         getSystemService(NotificationManager.class).createNotificationChannel(
                 new NotificationChannel(CHANNEL, "歌曲下载", NotificationManager.IMPORTANCE_LOW));
         Intent open = new Intent(this, MainActivity.class).putExtra(OPEN, true)
@@ -85,6 +170,11 @@ public final class SongDownloadService extends Service {
         if (user == 0) user = requested;
         if (requested != user || !valid()) { stopSelf(); return START_NOT_STICKY; }
         running = this;
+        long[] once = intent.getLongArrayExtra("once");
+        if (once != null && DownloadNetwork.read(this, user) == DownloadNetwork.ASK) {
+            for (long id : once) granted.add(id);
+        }
+        refreshRoute();
         startForeground(NOTICE, notification.setContentText("正在读取下载队列…").build());
         // Each start gets a final queue check, including additions racing the last download.
         worker.execute(() -> {
@@ -103,7 +193,14 @@ public final class SongDownloadService extends Service {
         while (valid()) {
             SongDownloadStore.Item item = store.next(user);
             if (item == null) return;
-            Transfer transfer = new Transfer(item.id());
+            DownloadNetwork.Route selected = DownloadNetwork.current(this);
+            if (!selected.allowed(DownloadNetwork.read(this, user), granted.contains(item.id()))) {
+                waitForNetwork(selected, item);
+                continue;
+            }
+            onFreeWifi = selected.freeWifi();
+            Transfer transfer = new Transfer(item.id(), selected.network());
+            SongPartial part = new SongPartial(this, user, item.id());
             current = transfer;
             try {
                 if (!valid() || !store.pending(user, item.id())) continue;
@@ -112,17 +209,27 @@ public final class SongDownloadService extends Service {
                     message("外置 SD 卡未连接或不可写。请插卡或更改下载位置后继续。");
                     return;
                 }
-                update(transfer, item.title(), 0, -1);
-                try (var response = api.downloadSong(account, item.song(), item.quality(), transfer::track)) {
-                    if (response.code() != 200 || response.body() == null) throw new IOException("未收到完整歌曲。");
-                    var saved = folder.write(this, item, response.body(), (bytes, total) -> {
+                part.receive((offset, validator) -> {
+                    if (!valid() || transfer.cancelled || !permitted(transfer)) {
+                        transfer.cancel();
+                        throw new InterruptedIOException();
+                    }
+                    return api.downloadSong(account, item.song(), item.quality(), selected.network(),
+                            offset, validator, transfer::track);
+                }, item.quality(), (bytes, total) -> {
+                    if (!valid() || transfer.cancelled) throw new InterruptedIOException();
+                    update(transfer, item.title(), bytes, total);
+                });
+                transfer.saving = true;
+                try (var body = part.body()) {
+                    var saved = folder.write(this, item, body, (bytes, total) -> {
                         if (!valid() || transfer.cancelled) throw new InterruptedIOException();
-                        update(transfer, item.title(), bytes, total);
                     });
-                    store.completed(user, item, saved, response.header("X-MusicCloud-Quality", item.quality()));
+                    store.completed(user, item, saved, part.quality());
+                    part.clear();
                 }
             } catch (Exception failure) {
-                if (!valid() || transfer.cancelled) continue;
+                if (!valid() || transfer.cancelled || !selected.equals(DownloadNetwork.current(this))) continue;
                 boolean offline = failure instanceof java.net.UnknownHostException
                         || failure instanceof java.net.ConnectException;
                 boolean full = failure.getMessage() != null && failure.getMessage().contains("ENOSPC");
@@ -136,6 +243,8 @@ public final class SongDownloadService extends Service {
                 }
             } finally {
                 current = null;
+                if (!store.pending(user, item.id())) granted.remove(item.id());
+                if (store.removed(user, item.id())) part.clear();
             }
         }
     }
@@ -165,6 +274,7 @@ public final class SongDownloadService extends Service {
 
     private void interrupt() {
         stopped = true;
+        wake();
         Transfer transfer = current;
         if (transfer != null) transfer.cancel();
     }
@@ -177,6 +287,7 @@ public final class SongDownloadService extends Service {
     @Override public void onDestroy() {
         interrupt();
         if (running == this) running = null;
+        connectivity.unregisterNetworkCallback(changes);
         api.unwatchAccount(sessionChanged);
         main.removeCallbacksAndMessages(null);
         stopForeground(STOP_FOREGROUND_REMOVE);
@@ -189,9 +300,11 @@ public final class SongDownloadService extends Service {
         private volatile long total = -1;
         private volatile Call call;
         private volatile boolean cancelled;
+        private volatile boolean saving;
         private long lastUpdate;
 
-        Transfer(long id) { this.id = id; }
+        final Network network;
+        Transfer(long id, Network network) { this.id = id; this.network = network; }
         int percent() { return total > 0 ? (int) Math.min(100, bytes * 100 / total) : -1; }
 
         void track(Call request) {

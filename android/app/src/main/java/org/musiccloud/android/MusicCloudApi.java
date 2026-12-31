@@ -211,10 +211,18 @@ final class MusicCloudApi {
         return checked(authenticated(owner, request(path).get().build(), false, this::executeDownload));
     }
 
-    Response downloadSong(Account owner, long id, String quality, java.util.function.Consumer<Call> track) throws IOException {
-        Request audio = request("/api/stream/" + id + "?quality=" + Uri.encode(quality)).get().build();
-        return checked(authenticated(owner, audio, true, request -> {
-            Call call = client.newCall(request);
+    Response downloadSong(Account owner, long id, String quality, android.net.Network route,
+                          long offset, String validator, java.util.function.Consumer<Call> track) throws IOException {
+        Request.Builder audio = request("/api/stream/" + id + "?quality=" + Uri.encode(quality))
+                .header("Accept-Encoding", "identity").get();
+        if (offset > 0) audio.header("Range", "bytes=" + offset + "-" + Long.MAX_VALUE)
+                .header("If-Range", validator);
+        // Bind both DNS and sockets. A default-route switch cannot silently move a retry to cellular.
+        OkHttpClient download = client.newBuilder().socketFactory(route.getSocketFactory())
+                .dns(host -> java.util.Arrays.asList(route.getAllByName(host)))
+                .retryOnConnectionFailure(false).build();
+        return checked(authenticated(owner, audio.build(), true, request -> {
+            Call call = download.newCall(request);
             call.timeout().clearTimeout();
             track.accept(call);
             return call.execute();

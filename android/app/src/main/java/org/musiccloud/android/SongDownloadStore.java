@@ -22,7 +22,8 @@ final class SongDownloadStore extends SQLiteOpenHelper {
     private final AtomicLong revision = new AtomicLong();
 
     static synchronized SongDownloadStore get(Context context) {
-        if (instance == null) instance = new SongDownloadStore(context.getApplicationContext());
+        Context app = context.getApplicationContext();
+        if (instance == null || instance.context != app) instance = new SongDownloadStore(app);
         return instance;
     }
 
@@ -259,6 +260,10 @@ final class SongDownloadStore extends SQLiteOpenHelper {
         return result;
     }
 
+    boolean removed(long owner, long id) {
+        try (Cursor rows = query(owner, "AND id=" + id)) { return !rows.moveToFirst(); }
+    }
+
     boolean pending(long owner, long id) {
         try (Cursor rows = query(owner, "AND state=0 AND id=" + id)) {
             return rows.moveToFirst();
@@ -284,8 +289,13 @@ final class SongDownloadStore extends SQLiteOpenHelper {
     }
 
     int remove(long owner, long id) {
-        return changed(getWritableDatabase().delete("downloads", "owner=? AND id=? AND state<>2",
+        int count = changed(getWritableDatabase().delete("downloads", "owner=? AND id=? AND state<>2",
                 new String[]{Long.toString(owner), Long.toString(id)}));
+        if (count > 0) {
+            new SongPartial(context, owner, id).clear();
+            SongDownloadService.queueChanged(owner);
+        }
+        return count;
     }
 
     int clearCompleted(long owner) {

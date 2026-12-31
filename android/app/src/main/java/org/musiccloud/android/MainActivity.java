@@ -417,12 +417,14 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
     @Override protected void onResume() {
         super.onResume();
         updates.resume();
+        SongDownloadService.consentPrompt = downloads::askForQueue;
         if (settings != null) storageChanged();
         refreshDownloads();
     }
 
     @Override protected void onPause() {
         ++downloadScan;
+        SongDownloadService.consentPrompt = null;
         updates.pause();
         SongDownloadStore.get(this).onCacheChange = null;
         super.onPause();
@@ -1781,6 +1783,11 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
 
     static void action(NativeViews.Popup menu, String label, Runnable run) {
         menu.add(label, run);
+    }
+
+    long estimatedSongBytes(long id) {
+        MusicCatalog.Song song = byId.get(id);
+        return song == null ? 0 : song.estimatedBytes();
     }
 
     String preferredQuality() { return prefs.getString("quality", "original"); }

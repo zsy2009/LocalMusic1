@@ -8,6 +8,9 @@ import android.content.pm.ProviderInfo;
 import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.net.Uri;
+import android.net.ConnectivityManager;
+import android.net.NetworkCapabilities;
+import static android.net.NetworkCapabilities.*;
 import android.os.Environment;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
@@ -58,6 +61,20 @@ public class SongDownloadTest {
     private static final Item TRACK = new Item(1, 1, "雨/夜", "乐队", "original", QUEUED, "", 0);
     private static final byte[] AUDIO = new byte[155555];
     private static final MediaType FLAC = MediaType.get("audio/flac");
+
+    private void network(boolean wifi, boolean metered) {
+        var manager = context.getSystemService(ConnectivityManager.class);
+        var route = manager.getActiveNetwork();
+        assertNotNull(route);
+        NetworkCapabilities caps = org.robolectric.shadows.ShadowNetworkCapabilities.newInstance();
+        var shadow = shadowOf(caps);
+        shadow.addTransportType(wifi ? TRANSPORT_WIFI : TRANSPORT_CELLULAR);
+        shadow.addCapability(NET_CAPABILITY_VALIDATED);
+        shadow.addCapability(NET_CAPABILITY_INTERNET);
+        if (!metered) shadow.addCapability(NET_CAPABILITY_NOT_METERED);
+        shadowOf(manager).setNetworkCapabilities(route, caps);
+        for (var callback : shadowOf(manager).getNetworkCallbacks()) callback.onCapabilitiesChanged(route, caps);
+    }
 
     private static MusicCatalog.Song song(long id) {
         return new MusicCatalog.Song(id, "歌曲 " + id, List.of("歌手"), "", "", "", 1000, false, false, 0);
@@ -208,6 +225,7 @@ public class SongDownloadTest {
     }
 
     @Test public void missingCardLeavesQueuePendingWithoutRequestingAudio() throws Exception {
+        network(true, false);
         login(19);
         var store = SongDownloadStore.get(context);
         SongDestination.card("ffff-0000").save(context, 19);
@@ -400,9 +418,171 @@ public class SongDownloadTest {
         assertTrue(done.getAsBoolean());
     }
 
+    private static Response audioResponse(byte[] bytes, String tag, String range) {
+        var builder = new Response.Builder().request(new okhttp3.Request.Builder().url("https://example.org/").build())
+                .protocol(Protocol.HTTP_1_1).code(range == null ? 200 : 206).message("test")
+                .body(ResponseBody.create(bytes, FLAC)).header("ETag", tag);
+        if (range != null) builder.header("Content-Range", range);
+        return builder.build();
+    }
+
+    private static final String TAG = "\"source-a\"";
+
+    private long interruptPart(SongPartial part, byte[] source) {
+        long[] prefix = {0};
+        assertThrows(InterruptedIOException.class, () -> part.receive((offset, tag) ->
+                audioResponse(source, TAG, null), "original", (count, total) -> {
+            if (count > 0) { prefix[0] = count; throw new InterruptedIOException(); }
+        }));
+        assertTrue(prefix[0] > 0 && prefix[0] < source.length);
+        return prefix[0];
+    }
+
+    @Test public void resumeAfterRestartAsksForExactRemainingRange() throws Exception {
+        byte[] source = new byte[160001];
+        new java.util.Random(55).nextBytes(source);
+        long prefix = interruptPart(new SongPartial(context, 1, 42), source);
+        var next = new SongPartial(context, 1, 42);
+        assertEquals(source.length - prefix, next.remaining(-1));
+        assertEquals(-1, new SongPartial(context, 2, 42).remaining(-1));
+        next.receive((offset, tag) -> {
+            assertEquals(prefix, offset);
+            assertEquals(TAG, tag);
+            return audioResponse(Arrays.copyOfRange(source, (int) offset, source.length), tag,
+                    "bytes " + offset + "-" + (source.length - 1) + "/" + source.length);
+        }, "original", (b,n) -> {});
+        try (var result = next.body()) { assertArrayEquals(source, result.bytes()); }
+        next.clear();
+        assertEquals(-1, next.remaining(-1));
+    }
+
+    @Test public void changedValidatorInvalidRangeAndIgnoredRangeNeverMixBytes() throws Exception {
+        for (int i = 0; i < 4; i++) {
+            int mode = i;
+            var part = new SongPartial(context, 1, 700 + i);
+            interruptPart(part, new byte[160001]);
+            byte[] changed = new byte[160001];
+            Arrays.fill(changed, (byte) 83);
+            part.receive((offset, tag) -> {
+                if (offset == 0 || mode == 0) return audioResponse(changed, "\"source-b\"", null);
+                if (mode == 1) throw new MusicCloudApi.HttpError(416, "");
+                return audioResponse(Arrays.copyOfRange(changed, (int) offset, changed.length),
+                        mode == 2 ? "\"source-b\"" : TAG, "bytes " + (mode == 3 ? 0 : offset) + "-160000/160001");
+            }, "original", (b,n) -> {});
+            try (var result = part.body()) { assertArrayEquals(changed, result.bytes()); }
+            part.clear();
+        }
+    }
+
+    @Test public void networkModesAreAccountScopedAndTreatMeteredWifiAsPaid() {
+        network(true, true);
+        var route = DownloadNetwork.current(context);
+        assertEquals(DownloadNetwork.WIFI, DownloadNetwork.read(context, 1));
+        assertFalse(route.allowed(DownloadNetwork.WIFI, true));
+        assertFalse(route.allowed(DownloadNetwork.ASK, false));
+        assertTrue(route.allowed(DownloadNetwork.ASK, true));
+        assertTrue(route.allowed(DownloadNetwork.ANY, false));
+        DownloadNetwork.ANY.save(context, 1);
+        assertEquals(DownloadNetwork.WIFI, DownloadNetwork.read(context, 2));
+        assertFalse(DownloadNetwork.classify(null, null).allowed(DownloadNetwork.ANY, true));
+        network(false, true);
+        assertFalse(DownloadNetwork.current(context).allowed(DownloadNetwork.WIFI, false));
+        network(true, false);
+        assertTrue(DownloadNetwork.current(context).allowed(DownloadNetwork.WIFI, false));
+        var catalog = MusicCatalog.songs(new org.json.JSONArray().put(MusicCloudApi.json(
+                "SongID", 1, "Bitrate", 320000, "Duration", 180)));
+        assertEquals(7200000L, catalog.get(0).estimatedBytes());
+        assertEquals(0, song(7).estimatedBytes());
+    }
+
+    @Test public void oneTimeGrantExcludesNewJobsAndWifiResumesWithoutManualPause() throws Exception {
+        network(false, true);
+        registerDownloads();
+        login(24);
+        DownloadNetwork.ASK.save(context, 24);
+        var store = SongDownloadStore.get(context);
+        store.enqueue(24, List.of(song(1)), "original");
+        long id = store.next(24).id();
+        store.enqueue(24, List.of(song(2)), "original");
+        var requests = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var client = new OkHttpClient.Builder().addInterceptor(chain -> {
+            requests.add(chain.request().url().encodedPath());
+            return audioResponse(AUDIO, TAG, null).newBuilder().request(chain.request()).build();
+        }).build();
+        assign(MusicCloudApi.class, MusicCloudApi.get(context), "client", client);
+        var controller = Robolectric.buildService(SongDownloadService.class).create();
+        try {
+            var intent = new Intent().putExtra("user", 24L);
+            controller.get().onStartCommand(intent, 0, 1);
+            await(() -> SongDownloadService.needsConsent(24));
+            assertTrue(requests.isEmpty());
+            controller.get().onStartCommand(intent.putExtra("once", new long[]{id}), 0, 2);
+            await(() -> !store.pending(24, id) && SongDownloadService.needsConsent(24));
+            assertEquals(List.of("/api/stream/1"), requests);
+            network(true, false);
+            await(() -> store.next(24) == null);
+            assertEquals(List.of("/api/stream/1", "/api/stream/2"), requests);
+        } finally { controller.destroy(); }
+    }
+
+    @Test public void wifiLossStopsActiveRequestThenResumesWithRangeAndIfRange() throws Exception {
+        network(true, false);
+        var downloads = registerDownloads();
+        login(42);
+        var store = SongDownloadStore.get(context);
+        store.enqueue(42, List.of(song(2)), "original");
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var requests = new java.util.concurrent.CopyOnWriteArrayList<okhttp3.Request>();
+        byte[] audio = new byte[150000];
+        new java.util.Random(91).nextBytes(audio);
+        var client = new OkHttpClient.Builder().addInterceptor(chain -> {
+            requests.add(chain.request());
+            if (requests.size() == 1) {
+                var source = new okio.ForwardingSource(new Buffer().write(audio)) {
+                    boolean first = true;
+                    @Override public long read(Buffer sink, long count) throws IOException {
+                        if (first) { first = false; return super.read(sink, Math.min(4096, count)); }
+                        started.countDown();
+                        try { release.await(8, TimeUnit.SECONDS); }
+                        catch (InterruptedException ignored) { throw new InterruptedIOException(); }
+                        if (chain.call().isCanceled()) throw new InterruptedIOException();
+                        return super.read(sink, count);
+                    }
+                };
+                return audioResponse(audio, TAG, null).newBuilder().request(chain.request())
+                        .body(ResponseBody.create(okio.Okio.buffer(source), FLAC, audio.length)).build();
+            }
+            return audioResponse(Arrays.copyOfRange(audio, 4096, audio.length), TAG, "bytes 4096-149999/150000")
+                    .newBuilder().request(chain.request()).build();
+        }).build();
+        assign(MusicCloudApi.class, MusicCloudApi.get(context), "client", client);
+        var controller = Robolectric.buildService(SongDownloadService.class).create();
+        try {
+            controller.get().onStartCommand(new Intent().putExtra("user", 42L), 0, 1);
+            assertTrue(started.await(6, TimeUnit.SECONDS));
+            network(false, true);
+            release.countDown();
+            await(() -> !SongDownloadService.waiting(42).isEmpty());
+            assertEquals(1, requests.size());
+            assertEquals(0, downloads.writes);
+            assertNotNull(store.next(42));
+            network(true, false);
+            await(() -> store.next(42) == null);
+            assertEquals(2, requests.size());
+            assertEquals("bytes=4096-" + Long.MAX_VALUE, requests.get(1).header("Range"));
+            assertEquals(TAG, requests.get(1).header("If-Range"));
+            assertArrayEquals(audio, Files.readAllBytes(downloads.file.toPath()));
+        } finally {
+            release.countDown();
+            controller.destroy();
+        }
+    }
+
     @Test public void foregroundServiceUsesTheRequestedQualityAndContinuesAfterMissingTrack() throws Exception {
         var downloads = registerDownloads();
         var api = MusicCloudApi.get(context);
+        network(true, false);
         login(91);
         List<String> requests = new java.util.concurrent.CopyOnWriteArrayList<>();
         var client = new OkHttpClient.Builder().addInterceptor(chain -> {
@@ -434,6 +614,7 @@ public class SongDownloadTest {
     @Test public void pauseDuringNetworkReadKeepsQueueAndResumeDoesNotDuplicateFiles() throws Exception {
         var downloads = registerDownloads();
         var api = MusicCloudApi.get(context);
+        network(true, false);
         login(62);
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch complete = new CountDownLatch(1);
@@ -456,6 +637,8 @@ public class SongDownloadTest {
             SongDownloadService.pause(context);
             complete.countDown();
             await(() -> SongDownloadService.transfer(62) == null);
+            network(false, true);
+            network(true, false);
             assertFalse(SongDownloadService.active(62));
             assertNull(downloads.file);
             assertEquals(7, store.next(62).song());
@@ -497,6 +680,58 @@ public class SongDownloadTest {
         } finally {
             assign(UpdateDownloadService.class, null, "progress", null);
         }
+    }
+
+    @Test public void cancelRemovesOnlyThatPartialAndNoValidatorStartsOver() throws Exception {
+        var store = SongDownloadStore.get(context);
+        store.enqueue(4, List.of(song(1), song(2)), "original");
+        var items = store.items(4);
+        var first = new SongPartial(context, 4, items.get(0).id());
+        var second = new SongPartial(context, 4, items.get(1).id());
+        interruptPart(first, AUDIO);
+        interruptPart(second, AUDIO);
+        assertEquals(1, store.remove(4, items.get(0).id()));
+        assertEquals(-1, first.remaining(-1));
+        assertTrue(second.remaining(-1) > 0);
+        second.clear();
+        assertThrows(InterruptedIOException.class, () -> second.receive((o,t) ->
+                audioResponse(AUDIO, "W/" + TAG, null), "original", (count,total) -> {
+            if (count > 0) throw new InterruptedIOException();
+        }));
+        second.receive((offset, tag) -> {
+            assertEquals(0, offset);
+            return audioResponse(AUDIO, TAG, null);
+        }, "original", (b,n) -> {});
+        second.clear();
+    }
+
+    @Test public void meteredDialogOnlyGrantsTheDisplayedQueue() throws Exception {
+        assign(UpdateDownloadService.class, null, "progress", new UpdateDownloadService.Progress(null, 0));
+        try (var controller = Robolectric.buildActivity(MainActivity.class).setup()) {
+            MainActivity activity = controller.get();
+            var owner = login(67);
+            assign(MainActivity.class, activity, "account", owner);
+            activity.profile = MusicCloudApi.json("UserID", 67);
+            DownloadNetwork.ASK.save(context, 67);
+            network(false, true);
+            var store = SongDownloadStore.get(context);
+            store.enqueue(67, List.of(song(1)), "original");
+            long id = store.next(67).id();
+            var previous = ShadowDialog.getLatestDialog();
+            activity.downloads.askForQueue(67);
+            await(() -> ShadowDialog.getLatestDialog() != previous);
+            var prompt = (AlertDialog) ShadowDialog.getLatestDialog();
+            assertEquals("本次允许", prompt.getButton(AlertDialog.BUTTON_POSITIVE).getText().toString());
+            assertEquals("等待 Wi-Fi", prompt.getButton(AlertDialog.BUTTON_NEGATIVE).getText().toString());
+            store.enqueue(67, List.of(song(2)), "original");
+            prompt.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            shadowOf(Looper.getMainLooper()).idle();
+            Intent intent = shadowOf((android.app.Application) context).getNextStartedService();
+            assertNotNull(intent);
+            assertArrayEquals(new long[]{id}, intent.getLongArrayExtra("once"));
+            assertEquals(DownloadNetwork.ASK, DownloadNetwork.read(context, 67));
+            assign(MainActivity.class, activity, "account", null);
+        } finally { assign(UpdateDownloadService.class, null, "progress", null); }
     }
 
     @Test @Config(qualifiers = "w320dp-h480dp-hdpi")

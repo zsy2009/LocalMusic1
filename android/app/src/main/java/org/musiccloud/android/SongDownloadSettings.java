@@ -38,6 +38,9 @@ final class SongDownloadSettings {
     private Runnable afterPermission;
     private long pickingFor;
     private Panel panel;
+    private TextView networkMode;
+    private AlertDialog metered;
+    private boolean checkingQueue;
     private AlertDialog overview;
     private TextView musicPlace, coverPlace;
     private Runnable refreshUsage;
@@ -72,6 +75,7 @@ final class SongDownloadSettings {
         SongDestination destination = folder();
         if (panel != null) panel.path.setText(destination.label());
         if (overview == null) return;
+        networkMode.setText(DownloadNetwork.read(activity, user()).label);
         String path = destination.label();
         if (destination.tree().isEmpty()) path = "手机存储/" + path;
         if (!destination.available(activity)) path += "（未连接或不可写）";
@@ -84,22 +88,31 @@ final class SongDownloadSettings {
         if (intent != null && intent.getBooleanExtra(SongDownloadService.OPEN, false)) {
             intent.removeExtra(SongDownloadService.OPEN);
             open();
+            if (SongDownloadService.needsConsent(user())) askForQueue(user());
         }
     }
 
     void confirm(List<MusicCatalog.Song> songs, String quality, Runnable accepted) {
         if (songs.isEmpty()) { activity.notify("没有选中的歌曲"); return; }
         long owner = user();
-        ui.dialog("批量下载 " + songs.size() + " 首歌曲")
+        long bytes = 0;
+        int unknown = 0;
+        for (var song : songs) {
+            if (song.estimatedBytes() == 0) unknown++;
+            else bytes += song.estimatedBytes();
+        }
+        ui.dialog(songs.size() == 1 ? "下载歌曲" : "批量下载 " + songs.size() + " 首歌曲")
                 .setMessage("音质 · " + AudioQuality.UNKNOWN.label(quality) + "\n保存到 · " + folder().label()
-                        + "\n\n已下载原声或正在排队的歌曲会自动跳过。")
+                        + "\n下载网络 · " + DownloadNetwork.read(activity, owner).label
+                        + "\n预计流量 · " + estimate(bytes, unknown)
+                        + "\n\n按曲库码率和时长估算，已下载原声或正在排队的歌曲会跳过。")
                 .setPositiveButton("开始下载", (d, which) -> {
                     if (owner == user()) enqueue(songs, quality, accepted);
                 }).setNegativeButton(android.R.string.cancel, null).show();
     }
 
     void single(MusicCatalog.Song song, String quality) {
-        enqueue(Collections.singletonList(song), quality, () -> { });
+        confirm(Collections.singletonList(song), quality, () -> { });
     }
 
     private void enqueue(List<MusicCatalog.Song> songs, String quality, Runnable accepted) {
@@ -125,7 +138,73 @@ final class SongDownloadSettings {
 
     private void start(long owner) {
         if (owner != user() || owner == 0) return;
-        try { SongDownloadService.start(activity, owner); }
+        DownloadNetwork.Route route = DownloadNetwork.current(activity);
+        if (DownloadNetwork.read(activity, owner) == DownloadNetwork.ASK && route.network() != null && !route.freeWifi()) {
+            askForQueue(owner);
+        } else launch(owner, new long[0]);
+    }
+
+    private String estimate(long bytes, int unknown) {
+        if (unknown == 0) return "约 " + size(bytes);
+        return bytes == 0 ? "大小未知" : "约 " + size(bytes) + "，另有 " + unknown + " 首大小未知";
+    }
+
+    private void chooseNetwork() {
+        long owner = user();
+        DownloadNetwork[] modes = DownloadNetwork.values();
+        String[] labels = { "仅非计费 Wi-Fi（默认）", "使用移动数据前询问", "Wi-Fi 和移动数据均可" };
+        ui.dialog("歌曲下载网络").setSingleChoiceItems(labels, DownloadNetwork.read(activity, owner).ordinal(),
+                (dialog, index) -> {
+                    dialog.dismiss();
+                    if (owner != user()) return;
+                    modes[index].save(activity, owner);
+                    if (networkMode != null) networkMode.setText(modes[index].label);
+                }).setNegativeButton(android.R.string.cancel, null).show();
+    }
+
+    private record Pending(long id, long song, long remaining) { }
+
+    void askForQueue(long owner) {
+        if (owner == 0 || owner != user() || checkingQueue || metered != null) return;
+        checkingQueue = true;
+        activity.request(account -> {
+            List<Pending> tasks = new ArrayList<>();
+            for (Item item : store.items(owner)) {
+                if (item.state() != QUEUED) continue;
+                long remaining = new SongPartial(activity, owner, item.id()).remaining(-1);
+                tasks.add(new Pending(item.id(), item.song(), remaining));
+            }
+            return tasks;
+        }, tasks -> {
+            checkingQueue = false;
+            if (tasks.isEmpty() || owner != user()) return;
+            if (DownloadNetwork.read(activity, owner) != DownloadNetwork.ASK
+                    || DownloadNetwork.current(activity).freeWifi()) {
+                launch(owner, new long[0]);
+                return;
+            }
+            long total = 0;
+            int unknown = 0;
+            long[] ids = new long[tasks.size()];
+            for (int i = 0; i < ids.length; i++) {
+                Pending task = tasks.get(i);
+                ids[i] = task.id();
+                long bytes = task.remaining() < 0 ? activity.estimatedSongBytes(task.song()) : task.remaining();
+                if (bytes <= 0 && task.remaining() != 0) unknown++;
+                else total += bytes;
+            }
+            metered = ui.dialog("允许本次使用移动数据？")
+                    .setMessage("当前队列共 " + ids.length + " 首，预计剩余流量 " + estimate(total, unknown)
+                            + "。\n\n移动网络或计费热点可能产生费用。仅授权上述任务，暂停后需重新确认。")
+                    .setNegativeButton("等待 Wi-Fi", (d, i) -> launch(owner, new long[0]))
+                    .setPositiveButton("本次允许", (d, i) -> launch(owner, ids))
+                    .setOnDismissListener(d -> metered = null).show();
+        }, error -> { checkingQueue = false; activity.notify(error); });
+    }
+
+    private void launch(long owner, long[] once) {
+        if (owner != user() || owner == 0) return;
+        try { SongDownloadService.start(activity, owner, once); }
         catch (IllegalStateException | SecurityException blocked) {
             activity.notify("已保留队列，请在下载管理中点继续下载。");
         }
@@ -138,6 +217,8 @@ final class SongDownloadSettings {
     }
 
     void close() {
+        if (metered != null) metered.dismiss();
+        checkingQueue = false;
         if (overview != null) overview.dismiss();
         if (panel != null) panel.dialog.dismiss();
         panel = null;
@@ -172,6 +253,8 @@ final class SongDownloadSettings {
         TextView info = ui.text("当前账号的本地音乐与设备封面缓存", 13, R.color.music_on_variant);
         form.addView(total);
         ui.add(form, info, 4);
+        networkMode = placeRow(form, "歌曲下载网络", this::chooseNetwork);
+        ui.add(form, ui.text("计费热点按移动数据处理。仅影响歌曲下载，不改变播放、预加载和封面设置。", 12, R.color.music_on_variant), 2);
         musicPlace = placeRow(form, "音乐下载位置", this::changeFolder);
         TextView music = ui.textButton("正在统计本地音乐…", () -> {});
         music.setEnabled(false);
@@ -192,7 +275,7 @@ final class SongDownloadSettings {
         dialog.setOnDismissListener(ignored -> {
             if (overview == dialog) {
                 overview = null;
-                musicPlace = coverPlace = null;
+                networkMode = musicPlace = coverPlace = null;
                 refreshUsage = null;
             }
         });
@@ -394,6 +477,7 @@ final class SongDownloadSettings {
         final long owner;
         final TextView path = ui.text(folder().label(), 14, R.color.music_primary);
         final TextView summary = ui.text("正在读取记录…", 14, R.color.music_on_variant);
+        final TextView allow = ui.textButton("本次授权", () -> askForQueue(user()));
         final TextView pause = ui.textButton("继续下载", this::toggle);
         final TextView retry = ui.textButton("重试失败", () -> retry(0));
         AlertDialog dialog;
@@ -423,6 +507,8 @@ final class SongDownloadSettings {
             ui.add(form, stats, 4);
             LinearLayout buttons = ui.row();
             buttons.addView(pause, new LinearLayout.LayoutParams(0, WRAP, 1));
+            buttons.addView(allow, new LinearLayout.LayoutParams(0, WRAP, 1));
+            allow.setVisibility(View.GONE);
             buttons.addView(retry, new LinearLayout.LayoutParams(0, WRAP, 1));
             pause.setVisibility(View.GONE);
             retry.setVisibility(View.GONE);
@@ -454,6 +540,7 @@ final class SongDownloadSettings {
             if (panel != this || owner != user()) return;
             long version = store.revision();
             boolean running = SongDownloadService.active(owner);
+            allow.setVisibility(SongDownloadService.needsConsent(owner) ? View.VISIBLE : View.GONE);
             if (active != running) {
                 active = running;
                 pause.setText(active ? "暂停全部" : "继续下载");
@@ -523,6 +610,8 @@ final class SongDownloadSettings {
             if (item.state() == DONE) return "已完成 · " + Formatter.formatFileSize(activity, item.bytes());
             var current = SongDownloadService.transfer(owner);
             if (!active) return "已暂停";
+            String wait = SongDownloadService.waiting(owner);
+            if (!wait.isEmpty()) return wait;
             if (current == null || item.id() != current.id) return "排队中";
             return "正在下载 · " + (current.percent() < 0 ? Formatter.formatFileSize(activity, current.bytes)
                     : current.percent() + "%");
