@@ -453,6 +453,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         card.setPadding(ui.dp(22), ui.dp(24), ui.dp(22), ui.dp(20));
         var logo = ui.cover(16);
         logo.setImageResource(R.drawable.musiccloud_launcher_note);
+        logo.setImageTintList(ColorStateList.valueOf(ui.color(R.color.music_on_primary_container)));
         logo.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
         card.addView(logo, new LinearLayout.LayoutParams(ui.dp(52), ui.dp(52)));
         ui.add(card, ui.title("MusicCloud", 30), 14);
@@ -623,6 +624,7 @@ public final class MainActivity extends AppCompatActivity implements LibraryScre
         fetchPlaylists();
         if (playlist != null) fetchPlaylist();
         player.connect();
+        extras.messages.showPending();
     }
 
     private void selectTab(int selected) {

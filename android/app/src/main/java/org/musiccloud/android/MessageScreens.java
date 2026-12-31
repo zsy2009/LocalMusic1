@@ -68,15 +68,58 @@ final class MessageScreens {
         });
     }
 
+    void showPending() {
+        activity.request(owner -> api.list(owner, "/api/announcements?pending=true"), result -> {
+            var pending = new java.util.ArrayDeque<Long>();
+            for (JSONObject item : AppPages.objects(result)) {
+                long id = item.optLong("announcement_id");
+                if (id > 0 && item.optBoolean("show_on_startup")) pending.add(id);
+            }
+            showNext(pending);
+        }, ignored -> { });
+    }
+
+    private String receipt(long id) {
+        return "notice_read_" + activity.profile.optLong("UserID") + "_" + id;
+    }
+
+    private void markRead(long id) {
+        String key = receipt(id);
+        activity.prefs.edit().putBoolean(key, true).apply();
+        activity.request(owner -> api.post(owner, "/api/announcements/" + id + "/read", json()),
+                result -> activity.prefs.edit().remove(key).apply(), ignored -> { });
+    }
+
+    private void showNext(java.util.ArrayDeque<Long> pending) {
+        while (!pending.isEmpty()) {
+            long id = pending.remove();
+            if (activity.prefs.getBoolean(receipt(id), false)) {
+                markRead(id);
+                continue;
+            }
+            detail(true, id, pending);
+            break;
+        }
+    }
+
     private void detail(boolean announcement, long id) {
+        detail(announcement, id, null);
+    }
+
+    private void detail(boolean announcement, long id, java.util.ArrayDeque<Long> pending) {
         String path = (announcement ? "/api/announcements/" : "/api/tickets/") + id;
         activity.request(owner -> api.get(owner, path), data -> {
             LinearLayout content = ui.form();
             var dialog = ui.dialog(text(data, "title")).setNegativeButton("返回", (window, index) -> list(announcement));
             if (announcement) {
                 ui.add(content, ui.text(text(data, "sender_name") + " · " + text(data, "created_at"), 13, R.color.music_on_variant), 0);
+                if (activity.isAdmin() && pending == null && !text(data, "target_label").isEmpty())
+                    ui.add(content, ui.text("接收对象 · " + text(data, "target_label"), 13, R.color.music_on_variant), 4);
                 body(content, data);
-                if (activity.isAdmin()) {
+                if (pending != null) {
+                    dialog.setNegativeButton(null, null);
+                    dialog.setPositiveButton(pending.isEmpty() ? "知道了" : "下一条", null);
+                } else if (activity.isAdmin()) {
                     dialog.setPositiveButton(data.optBoolean("is_pinned") ? "取消置顶" : "置顶", (window, index) ->
                             activity.request(owner -> api.put(owner, path + "/pin", json("is_pinned", !data.optBoolean("is_pinned"))),
                                     result -> detail(true, id)));
@@ -99,7 +142,28 @@ final class MessageScreens {
                 if ("pending".equals(state) || "in_progress".equals(state)) dialog.setPositiveButton("回复", (window, index) ->
                         compose(false, id, java.util.Collections.emptyList()));
             }
-            dialog.setView(ui.scroll(content)).show();
+            var session = api.activeAccount();
+            var window = dialog.setView(ui.scroll(content)).show();
+            if (announcement && data.optBoolean("show_on_startup")) {
+                // A response can arrive while the app is in the background.
+                var decor = window.getWindow().getDecorView();
+                if (decor.hasWindowFocus()) markRead(id);
+                else decor.getViewTreeObserver().addOnWindowFocusChangeListener(
+                        new android.view.ViewTreeObserver.OnWindowFocusChangeListener() {
+                    @Override public void onWindowFocusChanged(boolean focused) {
+                        if (!focused) return;
+                        decor.getViewTreeObserver().removeOnWindowFocusChangeListener(this);
+                        if (api.activeAccount() == session && activity.profile != null) markRead(id);
+                    }
+                });
+            }
+            if (pending != null) window.setOnDismissListener(ignored -> {
+                if (!activity.isFinishing() && !activity.isDestroyed() && activity.api.activeAccount() == session)
+                    showNext(pending);
+            });
+        }, error -> {
+            if (pending == null) activity.notify(error);
+            else showNext(pending);
         });
     }
 
@@ -126,15 +190,42 @@ final class MessageScreens {
         Spinner destination = null;
         CheckBox pin = new CheckBox(activity);
         ui.styleCompound(pin);
+        CheckBox startup = new CheckBox(activity);
+        List<JSONObject> regular = new ArrayList<>(), admins = new ArrayList<>();
+        Spinner[] members = new Spinner[2];
         if (announcement) {
-            String[] targets = new String[users.size() + 1];
-            targets[0] = "全体成员";
-            for (int i = 0; i < users.size(); i++) targets[i + 1] = text(users.get(i), "nickname") + " · " + text(users.get(i), "username");
-            destination = AppPages.spinner(activity, targets);
+            for (JSONObject user : users) {
+                if (user.optBoolean("is_active", true) && user.optLong("user_id") > 0)
+                    ("Admin".equals(text(user, "role")) ? admins : regular).add(user);
+            }
+            destination = AppPages.spinner(activity, new String[] { "全体人员", "普通用户", "管理员" });
             destination.setContentDescription("接收对象");
             ui.add(content, destination, 8);
+            for (int i = 0; i < members.length; i++) {
+                var group = i == 0 ? regular : admins;
+                String[] labels = new String[group.size() + 1];
+                labels[0] = i == 0 ? "全部普通用户" : "全部管理员";
+                for (int j = 0; j < group.size(); j++)
+                    labels[j + 1] = text(group.get(j), "nickname") + " · " + text(group.get(j), "username");
+                members[i] = AppPages.spinner(activity, labels);
+                members[i].setContentDescription("选择组内成员");
+                members[i].setVisibility(android.view.View.GONE);
+                ui.add(content, members[i], 4);
+            }
+            destination.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+                @Override public void onNothingSelected(android.widget.AdapterView<?> parent) { }
+                @Override public void onItemSelected(android.widget.AdapterView<?> parent, android.view.View view, int index, long id) {
+                    for (int i = 0; i < members.length; i++) {
+                        members[i].setVisibility(index == i + 1 ? android.view.View.VISIBLE : android.view.View.GONE);
+                        if (index != i + 1) members[i].setSelection(0);
+                    }
+                }
+            });
             pin.setText("置顶公告");
             ui.add(content, pin, 0);
+            ui.styleCompound(startup);
+            startup.setText("进入应用时弹出，已读后不再提醒");
+            ui.add(content, startup, 0);
         } else if (reply && activity.isAdmin()) {
             destination = AppPages.spinner(activity, new String[] { "更新回复", "跟进中", "已处理", "拒绝" });
             destination.setContentDescription("工单处理结果");
@@ -165,19 +256,24 @@ final class MessageScreens {
             if (message.isEmpty() && attachments.isEmpty()) { body.setError("请填写内容或添加附件"); return; }
             int selected = choice == null ? 0 : choice.getSelectedItemPosition();
             boolean pinned = pin.isChecked();
+            boolean popup = startup.isChecked();
+            int member = announcement && selected > 0 ? members[selected - 1].getSelectedItemPosition() : 0;
+            String recipient = member > 0 ? text((selected == 1 ? regular : admins).get(member - 1), "user_id") : "";
             List<Uri> files = new ArrayList<>(attachments);
             activity.submit(dialog, owner -> {
                 MultipartBody.Builder parts = new MultipartBody.Builder().setType(MultipartBody.FORM)
                         .addFormDataPart("body", message).addFormDataPart("body_format", "markdown");
                 if (!reply) parts.addFormDataPart("title", heading);
                 if (announcement) {
-                    if (selected > 0) parts.addFormDataPart("target_user_id", text(users.get(selected - 1), "user_id"));
+                    if (member > 0) parts.addFormDataPart("target_user_id", recipient);
+                    else if (selected > 0) parts.addFormDataPart("target_role", selected == 1 ? "User" : "Admin");
+                    parts.addFormDataPart("show_on_startup", Boolean.toString(popup));
                     parts.addFormDataPart("is_pinned", Boolean.toString(pinned));
                 } else if (reply && selected > 0) {
                     parts.addFormDataPart("result", new String[] { "", "following", "processed", "rejected" }[selected]);
                 }
                 for (Uri file : files) activity.files.attach(parts, "attachments", file, MAX_FILE_SIZE);
-                String path = announcement ? "/api/announcements" : reply ? "/api/tickets/" + ticketId + "/messages" : "/api/tickets";
+                String path = announcement ? "/api/announcements/targeted" : reply ? "/api/tickets/" + ticketId + "/messages" : "/api/tickets";
                 return api.upload(owner, path, parts.build());
             }, result -> {
                 long created = result.optLong(announcement ? "announcement_id" : "ticket_id", ticketId);

@@ -47,12 +47,59 @@ public class PlaybackSpacingTest {
                 motion.end();
                 assertEquals("正在播放", heading.getText().toString());
                 assertEquals(0f, heading.getTranslationX(), 0f);
+                var unplugged = new LocalPlaybackGate.HeadingStatus("已暂停", " · 耳机已断开");
+                screen.controls(false, true, true, true, 0, false, true, "", unplugged, "");
+                assertTrue(motion.isStarted());
+                motion.setCurrentFraction(.25f);
+                assertEquals(.5f, heading.getAlpha(), .01f);
+                assertEquals("正在播放", heading.getText().toString());
+                motion.setCurrentFraction(.75f);
+                assertEquals("已暂停 · 耳机已断开", heading.getText().toString());
+                assertEquals(.5f, heading.getAlpha(), .01f);
+                motion.end();
+                var busy = new LocalPlaybackGate.HeadingStatus("已暂停", " · 音频被占用");
+                screen.controls(false, true, true, true, 0, false, true, "", busy, "");
+                assertTrue(motion.isStarted());
+                motion.setCurrentFraction(.75f);
+                assertEquals(busy.fullText(), heading.getText().toString());
+                float alpha = heading.getAlpha();
+                screen.controls(true, true, 0, false, "", false, "");
+                assertTrue(motion.isStarted());
+                assertEquals(alpha, heading.getAlpha(), .01f);
+                motion.end();
+                assertEquals("正在播放", heading.getText().toString());
+                assertEquals(1f, heading.getAlpha(), 0f);
                 screen.controls(true, true, 0, false, "", true, "");
                 enabled.set(false);
                 screen.controls(true, true, 0, false, "", true, "");
                 assertFalse(motion.isStarted());
                 assertEquals("正在播放 · 正在缓冲", heading.getText().toString());
                 assertEquals(0f, heading.getTranslationX(), 0f);
+            }
+        }
+    }
+
+    @Test public void transportRippleStaysInsideFullTouchTarget() throws Exception {
+        try (var controller = Robolectric.buildActivity(Activity.class).setup()) {
+            Activity activity = controller.get();
+            activity.setTheme(R.style.MusicCloudTheme);
+            NativeViews ui = new NativeViews(activity, new ThemeColors(activity, ""), () -> false);
+            var actions = (PlaybackScreen.Actions) Proxy.newProxyInstance(getClass().getClassLoader(),
+                    new Class<?>[]{PlaybackScreen.Actions.class}, (proxy, method, args) -> null);
+            try (CoverImages covers = new CoverImages(MusicCloudApi.get(activity))) {
+                PlaybackScreen screen = new PlaybackScreen(ui, covers, actions);
+                layout(screen.view, ui.dp(390), ui.dp(840));
+                layout(screen.mini, ui.dp(390), ui.dp(72));
+                for (String name : List.of("next", "previous", "miniNext", "mode", "favorite")) {
+                    View button = child(screen, name);
+                    assertEquals(name, ui.dp(48), button.getWidth());
+                    assertEquals(name, ui.dp(48), button.getHeight());
+                    var ripple = (android.graphics.drawable.RippleDrawable) button.getBackground();
+                    ripple.setBounds(0, 0, button.getWidth(), button.getHeight());
+                    var mask = (android.graphics.drawable.InsetDrawable) ripple.findDrawableByLayerId(android.R.id.mask);
+                    assertEquals(name, new Rect(ui.dp(4), ui.dp(4), ui.dp(44), ui.dp(44)),
+                            mask.getDrawable().getBounds());
+                }
             }
         }
     }

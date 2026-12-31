@@ -112,7 +112,7 @@ final class SongSorting {
 
     static void edit(NativeViews ui, List<MusicCatalog.Song> source, BiConsumer<AlertDialog, List<Long>> save) {
         LinearLayout form = ui.form();
-        form.addView(ui.text("长按可拖动。点更多可直接移到指定位置。", 14, R.color.music_on_variant));
+        form.addView(ui.text("拖动右侧三道杠排序，轻点可指定位置。", 14, R.color.music_on_variant));
         RecyclerView list = new RecyclerView(ui.context);
         list.setLayoutManager(new LinearLayoutManager(ui.context));
         list.setItemAnimator(null);
@@ -120,6 +120,7 @@ final class SongSorting {
         class Editor extends RecyclerView.Adapter<EditorRow> {
             private final ItemTouchHelper drag = new ItemTouchHelper(new ItemTouchHelper.SimpleCallback(
                     ItemTouchHelper.UP | ItemTouchHelper.DOWN, 0) {
+                @Override public boolean isLongPressDragEnabled() { return false; }
                 @Override public boolean onMove(RecyclerView recycler, RecyclerView.ViewHolder from, RecyclerView.ViewHolder to) {
                     return move(from.getBindingAdapterPosition(), to.getBindingAdapterPosition());
                 }
@@ -161,20 +162,16 @@ final class SongSorting {
                 NativeViews.truncate(title, 2);
                 row.addView(title, new LinearLayout.LayoutParams(0, WRAP, 1));
                 EditorRow holder = new EditorRow(row, title);
-                var up = ui.textButton("↑", () -> {
-                    int from = holder.getBindingAdapterPosition();
-                    if (move(from, from - 1)) list.scrollToPosition(from - 1);
+                var handle = ui.icon(R.drawable.ic_reorder, "拖动排序，点击指定位置",
+                        () -> moveToPosition(holder.getBindingAdapterPosition()));
+                handle.setOnTouchListener((view, event) -> {
+                    if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN
+                            && holder.getBindingAdapterPosition() != RecyclerView.NO_POSITION) {
+                        drag.startDrag(holder);
+                    }
+                    return false;
                 });
-                up.setContentDescription("上移");
-                row.addView(up);
-                var down = ui.textButton("↓", () -> {
-                    int from = holder.getBindingAdapterPosition();
-                    if (move(from, from + 1)) list.scrollToPosition(from + 1);
-                });
-                down.setContentDescription("下移");
-                row.addView(down);
-                var more = ui.icon(R.drawable.ic_more, "移动到指定位置", () -> moveToPosition(holder.getBindingAdapterPosition()));
-                row.addView(more, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
+                row.addView(handle, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
                 return holder;
             }
 

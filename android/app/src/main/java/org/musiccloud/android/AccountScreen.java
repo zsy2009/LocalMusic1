@@ -43,6 +43,8 @@ final class AccountScreen {
     private final TextView ip;
     private boolean updating;
     private int infoRequest;
+    private TextView ipDetails;
+    private boolean queryingIp;
 
     AccountScreen(MainActivity activity, AppPages pages) {
         this.activity = activity;
@@ -106,7 +108,7 @@ final class AccountScreen {
         row(preferences, "下载管理", "歌曲下载进度、记录与保存目录", activity.downloads::open);
         row(preferences, activity.getString(R.string.update_channel), BuildConfig.VERSION_NAME + BuildConfig.RELEASE_SUFFIX, activity::openAppUpdates);
         weather = row(preferences, "天气地区", "", () -> new RegionPicker(activity).show());
-        ip = row(preferences, "公网 IP", "", this::refreshNetworkInfo);
+        ip = row(preferences, "公网 IP", "", this::showIpDetails);
 
         LinearLayout help = section(panel, "帮助与反馈");
         row(help, "公告", "", () -> pages.messages.list(true));
@@ -372,13 +374,50 @@ final class AccountScreen {
         activity.recreate();
     }
 
+    private void showIpDetails() {
+        var content = ui.form();
+        ipDetails = ui.text("", 15, R.color.music_on_surface);
+        ipDetails.setTextIsSelectable(true);
+        ui.add(content, ipDetails, 0);
+        var dialog = ui.dialog("公网 IP 详情").setView(ui.scroll(content))
+                .setNegativeButton("关闭", null).setPositiveButton("刷新", null).show();
+        dialog.setOnDismissListener(ignored -> ipDetails = null);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> refreshIp(true));
+        refreshIp(false);
+    }
+
+    private void displayIp(PublicIpLookup.Result result) {
+        detail(ip, result.summary());
+        if (ipDetails != null) ipDetails.setText(result.details());
+    }
+
+    private void refreshIp(boolean manual) {
+        var cached = PublicIpLookup.cached(activity.prefs);
+        long wait = cached.remaining(System.currentTimeMillis());
+        if (wait > 0) {
+            displayIp(cached);
+            if (manual) activity.notify("请在 " + ((wait + 59999) / 60000) + " 分钟后刷新");
+            return;
+        }
+        detail(ip, "正在查询公网地址…");
+        if (ipDetails != null) ipDetails.setText("正在查询 IPv4 和 IPv6…");
+        if (queryingIp) return;
+        queryingIp = true;
+        activity.request(owner -> PublicIpLookup.current(activity.prefs, api, owner), result -> {
+            queryingIp = false;
+            displayIp(result);
+        }, message -> {
+            queryingIp = false;
+            detail(ip, "查询失败，点击重试");
+            if (ipDetails != null) ipDetails.setText(message);
+        });
+    }
+
     void refreshNetworkInfo() {
         int request = ++infoRequest;
         JSONObject profile = activity.profile;
         String name = WeatherRegion.profilePath(profile);
-        activity.request(owner -> PublicIpLookup.current(), result -> {
-            if (request == infoRequest) detail(ip, result);
-        }, message -> { if (request == infoRequest) detail(ip, message); });
+        refreshIp(false);
         String path = WeatherRegion.weatherPath(profile);
         if (path.isEmpty()) return;
         activity.request(owner -> api.get(owner, path), result -> {

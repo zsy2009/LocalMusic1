@@ -17,8 +17,8 @@ android {
         applicationId 'org.musiccloud.android'
         minSdk 26
         targetSdk 35
-        versionCode 44
-        versionName '2.2.8'
+        versionCode 45
+        versionName '2.2.9'
         buildConfigField 'String', 'RELEASE_SUFFIX', '" Beta"'
         buildConfigField 'String', 'HTTPS_HOST', '"' + httpsHost + '"'
     }

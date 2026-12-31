@@ -80,7 +80,6 @@ final class PlaybackScreen {
     private final TextView playbackHeading;
     private final ValueAnimator bufferingMotion = new ValueAnimator();
     private float bufferingProgress;
-    private boolean bufferingVisible;
     private String headingBase = "";
     private String headingSuffix = "";
     private final Actions actions;
@@ -175,8 +174,6 @@ final class PlaybackScreen {
         playbackHeading.setMaxLines(1);
         playbackHeading.setAutoSizeTextTypeUniformWithConfiguration(12, 20, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
         playbackHeading.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        bufferingMotion.setInterpolator(new PathInterpolator(.2f, 0f, .2f, 1f));
-        bufferingMotion.addUpdateListener(animation -> drawBuffering((float) animation.getAnimatedValue()));
         header.addView(playbackHeading, new LinearLayout.LayoutParams(0, WRAP, 1));
         ImageButton options = ui.icon(R.drawable.ic_more, "播放选项", () -> { });
         options.setOnClickListener(actions::menu);
@@ -579,38 +576,62 @@ final class PlaybackScreen {
         String base = status == null ? ui.context.getString(R.string.now_playing) : status.baseTitle();
         String suffix = status == null ? "" : status.suffix();
         boolean show = !suffix.isEmpty();
-        boolean baseChanged = !base.equals(headingBase);
-        boolean suffixChanged = show && !suffix.equals(headingSuffix);
         boolean animate = playbackHeading.isShown() && playbackHeading.isLaidOut() && ui.motionEnabled();
-
-        if (!baseChanged && !suffixChanged && show == bufferingVisible && (animate || !bufferingMotion.isStarted())) {
+        if (base.equals(headingBase) && suffix.equals(headingSuffix) && (animate || !bufferingMotion.isStarted())) {
             return;
         }
         bufferingMotion.cancel();
+        bufferingMotion.removeAllUpdateListeners();
+        boolean replace = !base.equals(headingBase) || playbackHeading.getAlpha() < 1f
+                || (show && bufferingProgress > 0f && !(base + suffix).contentEquals(playbackHeading.getText()));
         headingBase = base;
-        if (show) headingSuffix = suffix;
-        bufferingVisible = show;
+        headingSuffix = suffix;
 
-        if (baseChanged) {
-            bufferingProgress = show ? 1f : 0f;
-            applyHeadingSpannable(base, show ? suffix : "");
-            playbackHeading.setTranslationX(0f);
-            playbackHeading.invalidate();
+        if (!animate) {
+            settleHeading();
             return;
         }
-        if (show && (bufferingProgress == 0f || suffixChanged)) {
-            applyHeadingSpannable(base, suffix);
+        if (replace) {
+            // Fade the old line out before changing its text and centered width.
+            float alpha = playbackHeading.getAlpha();
+            bufferingMotion.setInterpolator(new android.view.animation.LinearInterpolator());
+            bufferingMotion.setFloatValues(-alpha, 1f);
+            bufferingMotion.setDuration(Math.round(130 * (alpha + 1f)));
+            bufferingMotion.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+                boolean swapped;
+                @Override public void onAnimationUpdate(ValueAnimator animation) {
+                    float phase = (float) animation.getAnimatedValue();
+                    if (!swapped && phase >= 0f) {
+                        settleHeading();
+                        swapped = true;
+                    }
+                    playbackHeading.setAlpha(Math.abs(phase));
+                }
+            });
+            bufferingMotion.setCurrentFraction(0f);
+            bufferingMotion.start();
+            return;
         }
+        if (show && bufferingProgress == 0f) applyHeadingSpannable(base, suffix);
         float target = show ? 1f : 0f;
-        if (!animate || bufferingProgress == target) {
+        if (bufferingProgress == target) {
             drawBuffering(target);
             return;
         }
         // Reverse from the current frame if the player changes state mid-transition.
+        bufferingMotion.setInterpolator(new PathInterpolator(.2f, 0f, .2f, 1f));
+        bufferingMotion.addUpdateListener(animation -> drawBuffering((float) animation.getAnimatedValue()));
         bufferingMotion.setFloatValues(bufferingProgress, target);
         bufferingMotion.setDuration(Math.round((show ? 230 : 180) * Math.abs(target - bufferingProgress)));
         bufferingMotion.setCurrentFraction(0f);
         bufferingMotion.start();
+    }
+
+    private void settleHeading() {
+        bufferingProgress = headingSuffix.isEmpty() ? 0f : 1f;
+        applyHeadingSpannable(headingBase, headingSuffix);
+        playbackHeading.setAlpha(1f);
+        playbackHeading.setTranslationX(0f);
     }
 
     private void applyHeadingSpannable(String base, String suffix) {
@@ -633,7 +654,7 @@ final class PlaybackScreen {
 
     private void drawBuffering(float progress) {
         bufferingProgress = progress;
-        if (!bufferingVisible && progress == 0f) {
+        if (headingSuffix.isEmpty() && progress == 0f) {
             playbackHeading.setText(headingBase);
         }
         // Offset the centered line by half the hidden suffix to keep the main title in place.

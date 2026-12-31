@@ -195,9 +195,14 @@ final class NativeViews {
 
     ImageButton icon(int drawable, String description, Runnable action) {
         ImageButton button = new ImageButton(context);
-        var style = context.obtainStyledAttributes(new int[] { android.R.attr.selectableItemBackgroundBorderless });
-        button.setBackground(style.getDrawable(0));
-        style.recycle();
+        // Keep the full touch target while confining pressed ink to the icon's own surface.
+        GradientDrawable mask = new GradientDrawable();
+        mask.setShape(GradientDrawable.OVAL);
+        mask.setColor(Color.WHITE);
+        int ink = ColorUtils.setAlphaComponent(color(R.color.music_on_surface), 42);
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(ink), null,
+                new android.graphics.drawable.InsetDrawable(mask, dp(4))));
+        button.setPadding(0, 0, 0, 0);
         button.setImageResource(drawable);
         button.setImageTintList(new ColorStateList(new int[][] { new int[] { -android.R.attr.state_enabled }, new int[0] },
                 new int[] { ColorUtils.setAlphaComponent(color(R.color.music_on_surface), 95), color(R.color.music_on_surface) }));

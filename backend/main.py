@@ -295,6 +295,19 @@ def init_db_schema():
             END
         """)
         cursor.execute("""
+            IF COL_LENGTH('Announcements', 'TargetRole') IS NULL
+                ALTER TABLE Announcements ADD TargetRole NVARCHAR(16) NULL;
+            IF COL_LENGTH('Announcements', 'ShowOnStartup') IS NULL
+                ALTER TABLE Announcements ADD ShowOnStartup BIT NOT NULL DEFAULT 0 WITH VALUES;
+            IF OBJECT_ID('AnnouncementReads', 'U') IS NULL
+                CREATE TABLE AnnouncementReads (
+                    UserID INT NOT NULL,
+                    AnnouncementID INT NOT NULL,
+                    ReadAt DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
+                    PRIMARY KEY (UserID, AnnouncementID)
+                );
+        """)
+        cursor.execute("""
             IF OBJECT_ID('AnnouncementAttachments', 'U') IS NULL
             BEGIN
                 CREATE TABLE AnnouncementAttachments (
@@ -1352,8 +1365,9 @@ def ensure_announcement_target_user(cursor, target_user_id: int | None) -> None:
 def can_access_announcement_row(row, user: dict) -> bool:
     if is_admin_user(user):
         return True
-    target_user_id = row.TargetUserID
-    return target_user_id is None or int(target_user_id) == int(user["UserID"])
+    return row.TargetRole in (None, "User") and (
+        row.TargetUserID is None or int(row.TargetUserID) == int(user["UserID"])
+    )
 
 
 async def save_announcement_attachments(cursor, announcement_id: int, uploads) -> list[dict]:
@@ -1428,13 +1442,17 @@ async def save_announcement_attachments(cursor, announcement_id: int, uploads) -
 
 def build_announcement_payload(row, attachments: list[dict] | None = None) -> dict:
     target_user_id = row.TargetUserID
-    target_label = "全体成员" if target_user_id is None else (row.TargetNickname or row.TargetUsername or f"用户 {int(target_user_id)}")
+    target_label = {"Admin": "管理员", "User": "普通用户"}.get(row.TargetRole, "全体人员")
+    if target_user_id is not None:
+        target_label = row.TargetNickname or row.TargetUsername or f"用户 {int(target_user_id)}"
     return {
         "announcement_id": int(row.AnnouncementID),
         "sender_user_id": int(row.SenderUserID) if row.SenderUserID is not None else None,
         "sender_name": row.SenderNickname or row.SenderUsername or "管理员",
         "target_user_id": int(target_user_id) if target_user_id is not None else None,
         "target_label": target_label,
+        "target_role": row.TargetRole,
+        "show_on_startup": bool(row.ShowOnStartup),
         "title": row.Title,
         "body": row.Body or "",
         "body_format": row.BodyFormat or "markdown",
@@ -1447,7 +1465,7 @@ def build_announcement_payload(row, attachments: list[dict] | None = None) -> di
 
 def fetch_announcement_for_access(cursor, announcement_id: int, user: dict):
     cursor.execute("""
-        SELECT a.AnnouncementID, a.SenderUserID, a.TargetUserID, a.Title, a.Body, a.BodyFormat,
+        SELECT a.AnnouncementID, a.SenderUserID, a.TargetUserID, a.TargetRole, a.ShowOnStartup, a.Title, a.Body, a.BodyFormat,
                a.IsPinned, a.IsDeleted, a.CreatedAt, a.UpdatedAt,
                su.Username AS SenderUsername, su.Nickname AS SenderNickname,
                tu.Username AS TargetUsername, tu.Nickname AS TargetNickname
@@ -3046,10 +3064,12 @@ def _public_ip(value: str) -> str:
 
 
 @app.get("/api/get-ip-info")
-def get_ip_info(request: Request):
+def get_ip_info(request: Request, observed_only: bool = False):
     forwarded = request.headers.get("X-Forwarded-For", "").split(",", 1)[0].strip()
     client_host = request.client.host if request.client else ""
     public_ip = _public_ip(forwarded or request.headers.get("X-Real-IP", client_host))
+    if observed_only and not public_ip:
+        return {"ip": "", "observed": False}
     try:
         payload = (
             _uapi_json("/network/ipinfo", {"ip": public_ip})
@@ -3065,10 +3085,11 @@ def get_ip_info(request: Request):
         region = " ".join(str(data.get("region") or "").split()).removeprefix("中国 ")
         if not region:
             region = " ".join(dict.fromkeys(str(data.get(key) or "") for key in ("country", "prov", "city") if data.get(key)))
-        return {"ip": verified_ip, "city": region}
+        return {"ip": verified_ip, "city": region, "observed": bool(public_ip),
+                "isp": data.get("isp") or data.get("operator") or data.get("org") or ""}
     except (httpx.HTTPError, ValueError):
         if public_ip:
-            return {"ip": public_ip, "city": ""}
+            return {"ip": public_ip, "city": "", "observed": True}
         raise HTTPException(status_code=502, detail="公网 IP 暂时无法查询。") from None
 
 
@@ -3340,57 +3361,77 @@ def song_list(cursor, table=None, owner_column=None, owner=None, *, cover_sizes=
 # -------------------------------------------------------------------
 
 @app.get("/api/announcements")
-def list_announcements(user: dict = Depends(get_current_user_full)):
-    """List announcements visible to the current user; admins see all active announcements."""
+def list_announcements(user: dict = Depends(get_current_user_full), pending: bool = False):
+    """Admins can manage all notices, but only receive reminders addressed to them."""
     conn = get_db_connection()
     cursor = conn.cursor()
     try:
-        if is_admin_user(user):
-            cursor.execute("""
-                SELECT a.AnnouncementID, a.SenderUserID, a.TargetUserID, a.Title, a.Body, a.BodyFormat,
-                       a.IsPinned, a.IsDeleted, a.CreatedAt, a.UpdatedAt,
-                       su.Username AS SenderUsername, su.Nickname AS SenderNickname,
-                       tu.Username AS TargetUsername, tu.Nickname AS TargetNickname
-                FROM Announcements a
-                LEFT JOIN Users su ON su.UserID = a.SenderUserID
-                LEFT JOIN Users tu ON tu.UserID = a.TargetUserID
-                WHERE a.IsDeleted = 0
-                ORDER BY a.IsPinned DESC, a.UpdatedAt DESC, a.AnnouncementID DESC
-            """)
-        else:
-            cursor.execute("""
-                SELECT a.AnnouncementID, a.SenderUserID, a.TargetUserID, a.Title, a.Body, a.BodyFormat,
-                       a.IsPinned, a.IsDeleted, a.CreatedAt, a.UpdatedAt,
-                       su.Username AS SenderUsername, su.Nickname AS SenderNickname,
-                       tu.Username AS TargetUsername, tu.Nickname AS TargetNickname
-                FROM Announcements a
-                LEFT JOIN Users su ON su.UserID = a.SenderUserID
-                LEFT JOIN Users tu ON tu.UserID = a.TargetUserID
-                WHERE a.IsDeleted = 0 AND (a.TargetUserID IS NULL OR a.TargetUserID = ?)
-                ORDER BY a.IsPinned DESC, a.UpdatedAt DESC, a.AnnouncementID DESC
-            """, (user["UserID"],))
-        rows = cursor.fetchall()
-        return [build_announcement_payload(row, []) for row in rows]
+        role = "Admin" if is_admin_user(user) else "User"
+        cursor.execute("""
+            SELECT a.AnnouncementID, a.SenderUserID, a.TargetUserID, a.TargetRole, a.ShowOnStartup,
+                   a.Title, a.Body, a.BodyFormat, a.IsPinned, a.IsDeleted, a.CreatedAt, a.UpdatedAt,
+                   su.Username AS SenderUsername, su.Nickname AS SenderNickname,
+                   tu.Username AS TargetUsername, tu.Nickname AS TargetNickname
+            FROM Announcements a
+            LEFT JOIN Users su ON su.UserID = a.SenderUserID
+            LEFT JOIN Users tu ON tu.UserID = a.TargetUserID
+            WHERE a.IsDeleted = 0
+              AND (? = 1 OR ((a.TargetUserID IS NULL OR a.TargetUserID = ?)
+                             AND (a.TargetRole IS NULL OR a.TargetRole = ?)))
+              AND (? = 0 OR (a.ShowOnStartup = 1 AND NOT EXISTS (
+                  SELECT 1 FROM AnnouncementReads r WHERE r.UserID = ? AND r.AnnouncementID = a.AnnouncementID
+              )))
+            ORDER BY a.IsPinned DESC, a.UpdatedAt DESC, a.AnnouncementID DESC
+        """, (int(role == "Admin" and not pending), user["UserID"], role, int(pending), user["UserID"]))
+        return [build_announcement_payload(row) for row in cursor.fetchall()]
     finally:
         cursor.close()
         conn.close()
 
 
+@app.post("/api/announcements/{announcement_id}/read")
+def read_announcement(announcement_id: int, user: dict = Depends(get_current_user_full)):
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        row = fetch_announcement_for_access(cursor, announcement_id, user)
+        if row.ShowOnStartup:
+            cursor.execute("""
+                INSERT INTO AnnouncementReads (UserID, AnnouncementID)
+                SELECT ?, ? WHERE NOT EXISTS (
+                    SELECT 1 FROM AnnouncementReads WITH (UPDLOCK, HOLDLOCK)
+                    WHERE UserID = ? AND AnnouncementID = ?
+                )
+            """, (user["UserID"], announcement_id, user["UserID"], announcement_id))
+            conn.commit()
+        return {"announcement_id": announcement_id}
+    finally:
+        cursor.close()
+        conn.close()
+
+
+# Separate route so older servers reject group posts instead of broadcasting them.
+@app.post("/api/announcements/targeted")
 @app.post("/api/announcements")
 async def create_announcement(
     title: str = Form(...),
     body: str = Form(""),
     body_format: str = Form("markdown"),
     target_user_id: str = Form(""),
+    target_role: str = Form(""),
+    show_on_startup: str = Form("false"),
     is_pinned: str = Form("false"),
     attachments: list[UploadFile] | None = File(None),
     user: dict = Depends(get_current_user_full),
 ):
-    """Admin creates an announcement for all users or one user."""
+    """Admin creates an announcement for everyone, a role or one user."""
     require_admin(user)
     clean_title = (title or "").strip()[:200]
     clean_body = (body or "").strip()
     target_id = parse_optional_int(target_user_id)
+    role = target_role.strip() or None
+    if role not in (None, "Admin", "User") or (target_user_id.strip() and (not target_id or role)):
+        raise HTTPException(status_code=400, detail="公告接收对象无效")
     pinned = parse_form_bool(is_pinned)
     validate_announcement_body_size(clean_body)
     has_files = bool([f for f in (attachments or []) if f and (f.filename or "").strip()])
@@ -3405,11 +3446,11 @@ async def create_announcement(
         ensure_announcement_target_user(cursor, target_id)
         cursor.execute("""
             INSERT INTO Announcements
-                (SenderUserID, TargetUserID, Title, Body, BodyFormat, IsPinned, IsDeleted, CreatedAt, UpdatedAt)
+                (SenderUserID, TargetUserID, TargetRole, ShowOnStartup, Title, Body, BodyFormat, IsPinned, IsDeleted, CreatedAt, UpdatedAt)
             OUTPUT INSERTED.AnnouncementID
-            VALUES (?, ?, ?, ?, ?, ?, 0, SYSUTCDATETIME(), SYSUTCDATETIME())
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, SYSUTCDATETIME(), SYSUTCDATETIME())
         """, (
-            user["UserID"], target_id, clean_title, clean_body,
+            user["UserID"], target_id, role, int(parse_form_bool(show_on_startup)), clean_title, clean_body,
             normalize_announcement_body_format(body_format), 1 if pinned else 0,
         ))
         announcement_id = int(cursor.fetchone()[0])
@@ -3505,7 +3546,7 @@ def get_announcement_attachment(attachment_id: int, user: dict = Depends(get_cur
     try:
         cursor.execute("""
             SELECT att.AttachmentID, att.AnnouncementID, att.OriginalName, att.StoredName, att.ContentType,
-                   a.TargetUserID, a.IsDeleted
+                   a.TargetUserID, a.TargetRole, a.IsDeleted
             FROM AnnouncementAttachments att
             INNER JOIN Announcements a ON a.AnnouncementID = att.AnnouncementID
             WHERE att.AttachmentID = ?
@@ -3513,7 +3554,7 @@ def get_announcement_attachment(attachment_id: int, user: dict = Depends(get_cur
         row = cursor.fetchone()
         if row is None or bool(row.IsDeleted):
             raise HTTPException(status_code=404, detail="Attachment not found")
-        if not (is_admin_user(user) or row.TargetUserID is None or int(row.TargetUserID) == int(user["UserID"])):
+        if not can_access_announcement_row(row, user):
             raise HTTPException(status_code=403, detail="No access to this attachment")
         file_path = resolve_announcement_attachment_path(int(row.AnnouncementID), row.StoredName)
         if not os.path.isfile(file_path):
